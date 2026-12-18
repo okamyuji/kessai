@@ -81,19 +81,7 @@ func Load() (Config, error) {
 		AdminInitialPassword:  get("ADMIN_INITIAL_PASSWORD", false), // 初期作成時のみ必須
 		SessionSigningKey:     get("SESSION_SIGNING_KEY", true),
 	}
-
-	if cfg.AdminInitialPassword == exampleAdminInitialPassword {
-		invalid = append(invalid, "ADMIN_INITIAL_PASSWORD(例の値のまま)")
-	}
-	if cfg.CaptureMode != "manual" && cfg.CaptureMode != "auto" {
-		invalid = append(invalid, "CAPTURE_MODE")
-	}
-	switch {
-	case len(cfg.SessionSigningKey) < 32:
-		invalid = append(invalid, "SESSION_SIGNING_KEY(32文字以上)")
-	case slices.Contains(exampleSessionSigningKeys, cfg.SessionSigningKey):
-		invalid = append(invalid, "SESSION_SIGNING_KEY(例の値のまま。openssl rand -hex 32 で生成する)")
-	}
+	invalid = append(invalid, invalidValues(cfg)...)
 
 	if len(missing) > 0 || len(invalid) > 0 {
 		var b strings.Builder
@@ -110,6 +98,24 @@ func Load() (Config, error) {
 		return Config{}, errors.New(b.String())
 	}
 	return cfg, nil
+}
+
+// invalidValues 読み込んだ値のうち、形式は正しいが使ってはいけない値の項目名を返します。
+func invalidValues(cfg Config) []string {
+	var invalid []string
+	if cfg.AdminInitialPassword == exampleAdminInitialPassword {
+		invalid = append(invalid, "ADMIN_INITIAL_PASSWORD(例の値のまま)")
+	}
+	if cfg.CaptureMode != "manual" && cfg.CaptureMode != "auto" {
+		invalid = append(invalid, "CAPTURE_MODE")
+	}
+	switch {
+	case len(cfg.SessionSigningKey) < 32:
+		invalid = append(invalid, "SESSION_SIGNING_KEY(32文字以上)")
+	case slices.Contains(exampleSessionSigningKeys, cfg.SessionSigningKey):
+		invalid = append(invalid, "SESSION_SIGNING_KEY(例の値のまま。openssl rand -hex 32 で生成する)")
+	}
+	return invalid
 }
 
 func firstNonEmpty(a, b string) string {
