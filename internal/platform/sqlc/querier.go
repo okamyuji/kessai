@@ -37,6 +37,7 @@ type Querier interface {
 	ListProducts(ctx context.Context, limit int32) ([]Product, error)
 	ListWebhookEvents(ctx context.Context, limit int32) ([]WebhookEvent, error)
 	MarkOutboxDone(ctx context.Context, id string) error
+	// Webhook由来のイベントなら、対応するwebhook_eventsも同じ文でfailedにする。
 	MarkOutboxFailed(ctx context.Context, arg MarkOutboxFailedParams) error
 	MarkOutboxProcessing(ctx context.Context, id string) error
 	MarkWebhookProcessed(ctx context.Context, id string) error

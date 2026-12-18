@@ -147,7 +147,13 @@ func (q *Queries) MarkOutboxDone(ctx context.Context, id string) error {
 }
 
 const markOutboxFailed = `-- name: MarkOutboxFailed :exec
-UPDATE outbox_events SET status = 'failed', last_error = $2, retry_count = retry_count + 1 WHERE id = $1
+WITH failed AS (
+    UPDATE outbox_events SET status = 'failed', last_error = $2, retry_count = retry_count + 1
+    WHERE outbox_events.id = $1
+    RETURNING payload
+)
+UPDATE webhook_events SET status = 'failed', processed_at = now()
+WHERE webhook_events.id = (SELECT payload->>'webhook_event_id' FROM failed)
 `
 
 type MarkOutboxFailedParams struct {
@@ -155,6 +161,7 @@ type MarkOutboxFailedParams struct {
 	LastError *string
 }
 
+// Webhook由来のイベントなら、対応するwebhook_eventsも同じ文でfailedにする。
 func (q *Queries) MarkOutboxFailed(ctx context.Context, arg MarkOutboxFailedParams) error {
 	_, err := q.db.Exec(ctx, markOutboxFailed, arg.ID, arg.LastError)
 	return err

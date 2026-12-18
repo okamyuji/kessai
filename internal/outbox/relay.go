@@ -32,7 +32,7 @@ type Relay struct {
 	Queries    *sqlc.Queries
 	Handler    Handler
 	Logger     *slog.Logger
-	Batch      int
+	Batch      int32
 	MaxRetries int
 	Now        func() time.Time
 	// Backoff retry_count(N回目のリトライ後)から次回実行時刻の相対を返します
@@ -77,7 +77,7 @@ func (r *Relay) RunOnce(ctx context.Context) (int, error) {
 	if batch > 1000 {
 		batch = 1000
 	}
-	events, err := qTx.FetchPendingOutbox(ctx, int32(batch)) // #nosec G115 -- 上でクランプ済み
+	events, err := qTx.FetchPendingOutbox(ctx, batch)
 	if err != nil {
 		return 0, fmt.Errorf("outbox: Fetch: %w", err)
 	}

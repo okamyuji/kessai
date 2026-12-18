@@ -24,7 +24,14 @@ SET status = 'pending', retry_count = retry_count + 1, next_attempt_at = $2, las
 WHERE id = $1;
 
 -- name: MarkOutboxFailed :exec
-UPDATE outbox_events SET status = 'failed', last_error = $2, retry_count = retry_count + 1 WHERE id = $1;
+-- Webhook由来のイベントなら、対応するwebhook_eventsも同じ文でfailedにする。
+WITH failed AS (
+    UPDATE outbox_events SET status = 'failed', last_error = $2, retry_count = retry_count + 1
+    WHERE outbox_events.id = $1
+    RETURNING payload
+)
+UPDATE webhook_events SET status = 'failed', processed_at = now()
+WHERE webhook_events.id = (SELECT payload->>'webhook_event_id' FROM failed);
 
 -- name: ListOutboxEvents :many
 SELECT id, event_type, payload, status, retry_count, next_attempt_at, last_error, created_at, processed_at
