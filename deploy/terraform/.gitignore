@@ -1,6 +1,6 @@
 .terraform/
 .terraform.lock.hcl
 *.tfstate
-*.tfstate.backup
+*.tfstate.*
 plan.tfplan
 terraform.tfvars
