@@ -67,7 +67,7 @@ func Start(ctx context.Context) (*Container, error) {
 		return nil, err
 	}
 	pg, err := tcpg.Run(ctx,
-		"postgres:18.4-alpine",
+		"postgres:18.7-alpine",
 		tcpg.WithDatabase("kessai_test"),
 		tcpg.WithUsername("kessai"),
 		tcpg.WithPassword("kessai_test"), // #nosec G101 -- テスト専用の固定値

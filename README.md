@@ -140,7 +140,7 @@ KESSAI_BASE_URL=http://127.0.0.1:8080 pnpm test
 
 | ターゲット | 内容 |
 |---|---|
-| `make up` | Docker Compose起動（`postgres:18.4-alpine` + `stripe-mock`） |
+| `make up` | Docker Compose起動（`postgres:18.7-alpine` + `stripe-mock`） |
 | `make down` | Docker Compose停止 |
 | `make migrate` | `db/migrations` を golang-migrate で適用 |
 | `make rollback` | 直近1ステップのdown |
