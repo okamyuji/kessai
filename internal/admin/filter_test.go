@@ -31,6 +31,7 @@ func TestParsePaymentFilter_ignores_invalid_values(t *testing.T) {
 		{"from": {"2026-13-01"}, "to": {"x"}, "state": {"bogus"}, "page": {"0"}},
 		{"page": {"x"}},
 		{"page": {"-3"}},
+		{"page": {"-99999999999"}},
 		{},
 	} {
 		f := admin.ParsePaymentFilter(q)
@@ -46,6 +47,15 @@ func TestParsePaymentFilter_ignores_invalid_values(t *testing.T) {
 func TestParsePaymentFilter_keeps_valid_page(t *testing.T) {
 	if f := admin.ParsePaymentFilter(url.Values{"page": {"3"}}); f.Page != 3 {
 		t.Fatalf("Page=%d want 3", f.Page)
+	}
+}
+
+func TestParsePaymentFilter_caps_page(t *testing.T) {
+	if f := admin.ParsePaymentFilter(url.Values{"page": {"99999999999"}}); f.Page != admin.MaxPage {
+		t.Fatalf("Page=%d want %d", f.Page, admin.MaxPage)
+	}
+	if f := admin.ParsePaymentFilter(url.Values{"page": {"1000000"}}); f.Page != admin.MaxPage {
+		t.Fatalf("Page=%d want %d", f.Page, admin.MaxPage)
 	}
 }
 

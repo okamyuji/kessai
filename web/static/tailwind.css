@@ -58,6 +58,20 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Goth
 .grid { display: grid; }
 .grid-cols-1 { grid-template-columns: 1fr; }
 .gap-y-2 { row-gap: .5rem; }
+.max-w-5xl { max-width: 64rem; }
+.flex { display: flex; }
+.items-center { align-items: center; }
+.items-end { align-items: flex-end; }
+.gap-4 { gap: 1rem; }
+.ml-auto { margin-left: auto; }
+.px-2 { padding-left: .5rem; padding-right: .5rem; }
+.py-1 { padding-top: .25rem; padding-bottom: .25rem; }
+.bg-rose-100 { background: #ffe4e6; }
+.text-rose-700 { color: #be123c; }
+.bg-amber-100 { background: #fef3c7; }
+.text-amber-800 { color: #92400e; }
+.bg-emerald-100 { background: #d1fae5; }
+.text-emerald-800 { color: #065f46; }
 @media (min-width: 640px) {
   .sm\:grid-cols-3 { grid-template-columns: 1fr 2fr; }
   .sm\:col-span-1, .sm\:col-span-2 { }

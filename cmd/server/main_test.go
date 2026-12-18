@@ -80,7 +80,7 @@ func TestNewAdminMuxRoutesEventsStreamToSSEHandler(t *testing.T) {
 	eventsCalled := false
 	mux := newAdminMux(&admin.Deps{Sessions: fixedSessions{}}, func(http.ResponseWriter, *http.Request) { eventsCalled = true })
 	req := httptest.NewRequest(http.MethodGet, "/events/stream", nil)
-	req.AddCookie(&http.Cookie{Name: admin.SessionCookieName, Value: "sid"})
+	req.AddCookie(&http.Cookie{Name: admin.SessionCookieName, Value: "sid", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 	mux.ServeHTTP(httptest.NewRecorder(), req)
 	if !eventsCalled {
 		t.Fatal("ログイン済みの GET /events/stream はSSEハンドラへ届くべき")

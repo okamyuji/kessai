@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"errors"
 	"net/url"
 	"strconv"
 	"time"
@@ -9,6 +10,9 @@ import (
 
 	"github.com/okamyuji/kessai/internal/platform/sqlc"
 )
+
+// MaxPage 一覧のページ番号の上限。OFFSET（int32）があふれないようにする。
+const MaxPage = 10000
 
 // jst 管理画面の日付はJSTで入力・表示します。
 var jst = time.FixedZone("JST", 9*60*60)
@@ -20,7 +24,7 @@ type PaymentFilter struct {
 	From, To pgtype.Timestamptz
 	// FromDate、ToDate は画面のフォームへ戻す入力値（YYYY-MM-DD）。
 	FromDate, ToDate string
-	Page             int
+	Page             int32
 }
 
 // ParsePaymentFilter クエリ文字列 state, from, to, page を解釈します。
@@ -37,8 +41,9 @@ func ParsePaymentFilter(q url.Values) PaymentFilter {
 		f.To = pgtype.Timestamptz{Time: d.AddDate(0, 0, 1), Valid: true}
 		f.ToDate = q.Get("to")
 	}
-	if p, err := strconv.Atoi(q.Get("page")); err == nil && p > 0 {
-		f.Page = p
+	// 範囲外の数字は ParseInt が int32 の上限か下限とErrRangeを返すので、上限側は MaxPage に丸める
+	if p, err := strconv.ParseInt(q.Get("page"), 10, 32); (err == nil || errors.Is(err, strconv.ErrRange)) && p > 0 {
+		f.Page = int32(min(p, MaxPage))
 	}
 	return f
 }

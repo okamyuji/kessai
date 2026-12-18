@@ -92,6 +92,7 @@ func main() {
 		IDs: idgen.NewDefault(), Stripe: sc, UseCase: uc, Store: store,
 		LoginLimiter: admin.NewRateLimiter(15*time.Minute, 5),
 		IPLimiter:    admin.NewRateLimiter(15*time.Minute, 20),
+		Breaker:      br,
 		SessionTTL:   12 * time.Hour, SecureCookie: os.Getenv("KESSAI_INSECURE_COOKIE") == "",
 	}
 	adminMux := newAdminMux(adminDeps, sseHub.Handler)

@@ -1,0 +1,188 @@
+package templates
+
+import (
+	"net/url"
+	"strconv"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/okamyuji/kessai/internal/platform/breaker"
+	"github.com/okamyuji/kessai/internal/platform/money"
+	"github.com/okamyuji/kessai/internal/platform/sqlc"
+)
+
+// adminJST 管理画面の日時はJSTで表示します。
+var adminJST = time.FixedZone("JST", 9*60*60)
+
+// PaymentFilterView 一覧の絞り込みフォームとページ送りに戻す値。
+type PaymentFilterView struct {
+	State, FromDate, ToDate string
+	Page                    int
+	HasNext                 bool
+}
+
+// paymentStates 絞り込みの選択肢。表示順は状態遷移の順。
+var paymentStates = []sqlc.PaymentState{
+	sqlc.PaymentStateCreated, sqlc.PaymentStateAuthorized, sqlc.PaymentStateCaptured,
+	sqlc.PaymentStatePartiallyRefunded, sqlc.PaymentStateRefunded,
+	sqlc.PaymentStateCanceled, sqlc.PaymentStateExpired, sqlc.PaymentStateFailed,
+}
+
+// AdminLayout 管理画面の共通レイアウト。ヘッダにブレーカー状態を出します。
+templ AdminLayout(title string, br breaker.State, csrfToken string) {
+	<!DOCTYPE html>
+	<html lang="ja">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<title>{ title } | kessai 管理</title>
+			<link rel="stylesheet" href="/static/tailwind.css"/>
+			<script src="/static/htmx.min.js" defer></script>
+		</head>
+		<body class="bg-slate-100 min-h-screen">
+			<header class="border-b border-slate-200 bg-white">
+				<nav class="max-w-5xl mx-auto px-4 py-3 flex items-center gap-4 text-sm">
+					<span class="font-bold">kessai 管理</span>
+					<a href="/admin/" class="underline">決済一覧</a>
+					<a href="/admin/events" class="underline">イベントログ</a>
+					<span id="breaker-badge" class="ml-auto">
+						@BreakerBadge(br)
+					</span>
+					<form method="POST" action="/admin/logout">
+						@CSRFInput(csrfToken)
+						<button type="submit" class="underline">ログアウト</button>
+					</form>
+				</nav>
+			</header>
+			<main class="max-w-5xl mx-auto px-4 py-6">
+				{ children... }
+			</main>
+		</body>
+	</html>
+}
+
+// BreakerBadge Stripe呼び出しのブレーカー状態を表示します。
+templ BreakerBadge(s breaker.State) {
+	switch s {
+		case breaker.StateOpen:
+			<span class="rounded px-2 py-1 bg-rose-100 text-rose-700">Stripe呼び出し: 遮断中（open）</span>
+		case breaker.StateHalfOpen:
+			<span class="rounded px-2 py-1 bg-amber-100 text-amber-800">Stripe呼び出し: 試行中（half_open）</span>
+		default:
+			<span class="rounded px-2 py-1 bg-emerald-100 text-emerald-800">Stripe呼び出し: 正常（closed）</span>
+	}
+}
+
+// LoginPage 管理者ログイン画面。ログイン前なのでヘッダは出しません。
+templ LoginPage(csrfToken string) {
+	<!DOCTYPE html>
+	<html lang="ja">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<title>管理者ログイン | kessai 管理</title>
+			<link rel="stylesheet" href="/static/tailwind.css"/>
+		</head>
+		<body class="bg-slate-100 min-h-screen">
+			<main class="mx-auto max-w-sm px-4 py-16">
+				<section class="rounded-lg bg-white p-6 shadow">
+					<h1 class="text-xl font-bold mb-6">管理者ログイン</h1>
+					<form method="POST" action="/admin/login" class="space-y-4">
+						@CSRFInput(csrfToken)
+						<label class="block text-sm text-slate-700">
+							メール
+							<input name="email" type="email" required class="mt-1 w-full rounded border border-slate-300 px-3 py-2"/>
+						</label>
+						<label class="block text-sm text-slate-700">
+							パスワード
+							<input name="password" type="password" required class="mt-1 w-full rounded border border-slate-300 px-3 py-2"/>
+						</label>
+						<button type="submit" class="w-full px-4 py-2 rounded bg-emerald-600 text-white font-bold">ログイン</button>
+					</form>
+				</section>
+			</main>
+		</body>
+	</html>
+}
+
+// PaymentsPage 決済一覧画面。絞り込みはhtmxで表だけを差し替えます。
+templ PaymentsPage(br breaker.State, csrfToken string, rows []sqlc.Payment, f PaymentFilterView) {
+	@AdminLayout("決済一覧", br, csrfToken) {
+		<h1 class="text-xl font-bold mb-4">決済一覧</h1>
+		<form class="flex items-end gap-4 mb-4 text-sm" hx-get="/admin/" hx-target="#payments-table" hx-push-url="true">
+			<label class="block">
+				状態
+				<select name="state" class="mt-1 block rounded border border-slate-300 px-3 py-2">
+					<option value="">すべて</option>
+					for _, s := range paymentStates {
+						<option value={ string(s) } selected?={ string(s) == f.State }>{ string(s) }</option>
+					}
+				</select>
+			</label>
+			<label class="block">
+				作成日（から）
+				<input type="date" name="from" value={ f.FromDate } class="mt-1 block rounded border border-slate-300 px-3 py-2"/>
+			</label>
+			<label class="block">
+				作成日（まで）
+				<input type="date" name="to" value={ f.ToDate } class="mt-1 block rounded border border-slate-300 px-3 py-2"/>
+			</label>
+			<button type="submit" class="px-4 py-2 rounded bg-emerald-600 text-white font-bold">絞り込む</button>
+		</form>
+		<div id="payments-table">
+			@PaymentsTable(rows, f)
+		</div>
+	}
+}
+
+// PaymentsTable 決済一覧の表とページ送り。htmxの部分応答でもこの単位で返します。
+templ PaymentsTable(rows []sqlc.Payment, f PaymentFilterView) {
+	<section class="rounded-lg bg-white shadow overflow-x-auto">
+		<table class="w-full text-sm">
+			<tr class="border-b border-slate-200 text-left text-slate-500">
+				<th class="px-4 py-3">ID</th>
+				<th class="px-4 py-3">状態</th>
+				<th class="px-4 py-3 text-right">金額</th>
+				<th class="px-4 py-3 text-right">返金累計</th>
+				<th class="px-4 py-3">作成日時（JST）</th>
+			</tr>
+			for _, p := range rows {
+				<tr class="border-b border-slate-100">
+					<td class="px-4 py-2 font-mono text-xs"><a href={ templ.SafeURL("/admin/payments/" + p.ID) } class="underline">{ p.ID }</a></td>
+					<td class="px-4 py-2">{ string(p.State) }</td>
+					<td class="px-4 py-2 text-right">{ yen(p.AmountJpy) }</td>
+					<td class="px-4 py-2 text-right">{ yen(p.RefundedJpy) }</td>
+					<td class="px-4 py-2">{ jstTime(p.CreatedAt) }</td>
+				</tr>
+			}
+		</table>
+		if len(rows) == 0 {
+			<p class="px-4 py-3 text-slate-500">該当する決済はありません。</p>
+		}
+	</section>
+	<nav class="flex gap-4 mt-3 text-sm">
+		if f.Page > 1 {
+			<a href={ pageURL(f, f.Page-1) } hx-get={ string(pageURL(f, f.Page-1)) } hx-target="#payments-table" hx-push-url="true" class="underline">前へ</a>
+		}
+		if f.HasNext {
+			<a href={ pageURL(f, f.Page+1) } hx-get={ string(pageURL(f, f.Page+1)) } hx-target="#payments-table" hx-push-url="true" class="underline">次へ</a>
+		}
+	</nav>
+}
+
+func pageURL(f PaymentFilterView, page int) templ.SafeURL {
+	q := url.Values{}
+	for k, v := range map[string]string{"state": f.State, "from": f.FromDate, "to": f.ToDate} {
+		if v != "" {
+			q.Set(k, v)
+		}
+	}
+	q.Set("page", strconv.Itoa(page))
+	return templ.SafeURL("/admin/?" + q.Encode())
+}
+
+// yen 金額を「1,234円」で表示します。金額列はDBのCHECK制約で0以上なのでMustNewは失敗しません。
+func yen(v int64) string { return money.MustNew(v).String() }
+
+func jstTime(t pgtype.Timestamptz) string { return t.Time.In(adminJST).Format(time.DateTime) }

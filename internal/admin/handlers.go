@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"html/template"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
 
+	"github.com/a-h/templ"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/okamyuji/kessai/internal/httpx/httpxproto"
@@ -17,57 +17,16 @@ import (
 	"github.com/okamyuji/kessai/internal/payment"
 	"github.com/okamyuji/kessai/internal/payment/statemachine"
 	"github.com/okamyuji/kessai/internal/payment/stripeclient"
+	"github.com/okamyuji/kessai/internal/platform/breaker"
 	"github.com/okamyuji/kessai/internal/platform/idgen"
 	"github.com/okamyuji/kessai/internal/platform/money"
 	"github.com/okamyuji/kessai/internal/platform/problem"
 	"github.com/okamyuji/kessai/internal/platform/sqlc"
+	"github.com/okamyuji/kessai/web/templates"
 )
 
 // SessionCookieName セッションIDを載せるCookie名
 const SessionCookieName = "kessai_admin_sid"
-
-// htmlLoginTmpl はログインフォーム。動的値は {{.CSRFToken}} を通し、html/templateが自動エスケープ
-var htmlLoginTmpl = template.Must(template.New("login").Parse(`<!DOCTYPE html><html lang="ja"><head>
-<meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>kessai 管理者ログイン</title>
-<link rel="stylesheet" href="/static/tailwind.css"/>
-</head><body class="bg-slate-100 min-h-screen">
-<main class="mx-auto max-w-sm px-4 py-16">
-<section class="rounded-lg bg-white p-6 shadow">
-<h1 class="text-xl font-bold mb-6">管理者ログイン</h1>
-<form method="POST" action="/admin/login" class="space-y-4">
-<input type="hidden" name="{{.CSRFField}}" value="{{.CSRFToken}}"/>
-<label class="block text-sm text-slate-700">メール
-<input name="email" type="email" required class="mt-1 w-full rounded border border-slate-300 px-3 py-2"></label>
-<label class="block text-sm text-slate-700">パスワード
-<input name="password" type="password" required class="mt-1 w-full rounded border border-slate-300 px-3 py-2"></label>
-<button type="submit" class="w-full px-4 py-2 rounded bg-emerald-600 text-white font-bold">ログイン</button>
-</form>
-</section>
-</main></body></html>`))
-
-// htmlDashboardTmpl 決済一覧
-var htmlDashboardTmpl = template.Must(template.New("dash").Parse(`<!DOCTYPE html><html lang="ja"><head>
-<meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>kessai 管理ダッシュボード</title>
-<link rel="stylesheet" href="/static/tailwind.css"/>
-</head><body class="bg-slate-100 min-h-screen">
-<main class="mx-auto max-w-3xl px-4 py-10">
-<h1 class="text-xl font-bold mb-6">決済一覧</h1>
-<section class="rounded-lg bg-white shadow overflow-x-auto">
-<table class="w-full text-sm">
-<tr class="border-b border-slate-200 text-left text-slate-500">
-<th class="px-4 py-3">ID</th><th class="px-4 py-3">状態</th><th class="px-4 py-3 text-right">金額</th><th class="px-4 py-3 text-right">返金累計</th></tr>
-{{range .Payments}}
-<tr class="border-b border-slate-100">
-<td class="px-4 py-2 font-mono text-xs">{{.ID}}</td>
-<td class="px-4 py-2">{{.State}}</td>
-<td class="px-4 py-2 text-right">{{.AmountJpy}}円</td>
-<td class="px-4 py-2 text-right">{{.RefundedJpy}}円</td></tr>
-{{end}}
-</table>
-</section>
-</main></body></html>`))
 
 // Deps 管理画面ハンドラの依存
 type Deps struct {
@@ -82,6 +41,8 @@ type Deps struct {
 	IPLimiter    *RateLimiter // IP単位
 	SessionTTL   time.Duration
 	SecureCookie bool
+	// Breaker 管理画面のヘッダに出すStripe呼び出しのブレーカー状態
+	Breaker interface{ State() breaker.State }
 }
 
 // -- ミドルウェア -------------------------------------------------------------
@@ -115,31 +76,31 @@ func (d *Deps) RequireAuth(next http.Handler) http.Handler {
 // -- ハンドラ -----------------------------------------------------------------
 
 // LoginForm GET /admin/login
-// XSS対策のため html/template ですべての動的値をエスケープします。
 func (d *Deps) LoginForm(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	// httpxミドルウェアがhttpxprotoの共有キーで埋めるContext上のCSRFトークンを読む。
-	// 初回アクセスはCookieがまだリクエストに無いため、Context経由が唯一の受け渡し経路になる。
-	token := httpxproto.CSRFTokenFromContext(r.Context())
-	if token == "" {
-		// テストがadmin独自キーで注入する場合と、ミドルウェア外で呼ばれた場合のフォールバック
-		token, _ = r.Context().Value(csrfTokenContextKey{}).(string)
-	}
-	if token == "" {
-		if c, err := r.Cookie(httpxproto.CSRFCookieName); err == nil {
-			token = c.Value
-		}
-	}
-	if err := htmlLoginTmpl.Execute(w, map[string]string{
-		"CSRFField": httpxproto.CSRFFormField,
-		"CSRFToken": token,
-	}); err != nil {
-		d.Logger.Error("login form", "err", err)
-	}
+	d.render(w, r, templates.LoginPage(csrfToken(r)))
 }
 
-// csrfTokenContextKey httpxとの疎結合を保ちつつテストで注入するための鍵型
-type csrfTokenContextKey struct{}
+// csrfToken フォームに埋め込むCSRFトークンを返します。
+// httpxミドルウェアがhttpxprotoの共有キーで埋めるContext上の値を優先する。
+// 初回アクセスはCookieがまだリクエストに無いため、Context経由が唯一の受け渡し経路になる。
+func csrfToken(r *http.Request) string {
+	if token := httpxproto.CSRFTokenFromContext(r.Context()); token != "" {
+		return token
+	}
+	// ミドルウェアを通らずに呼ばれた場合のフォールバック
+	if c, err := r.Cookie(httpxproto.CSRFCookieName); err == nil {
+		return c.Value
+	}
+	return ""
+}
+
+// render templのコンポーネントをHTMLとして書き出します。
+func (d *Deps) render(w http.ResponseWriter, r *http.Request, c templ.Component) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := c.Render(r.Context(), w); err != nil {
+		d.Logger.Error("admin render", "err", err)
+	}
+}
 
 // Login POST /admin/login: 認証成功でCookie発行→/admin/へリダイレクト
 func (d *Deps) Login(w http.ResponseWriter, r *http.Request) {
@@ -217,17 +178,39 @@ func (d *Deps) Logout(w http.ResponseWriter, r *http.Request) {
 }
 
 // Dashboard GET /admin/
+// htmxの要求（HX-Request: true）には表の部分だけを返します。
 func (d *Deps) Dashboard(w http.ResponseWriter, r *http.Request) {
-	list, err := d.Queries.ListPayments(r.Context(), sqlc.ListPaymentsParams{Limit: 50, Offset: 0})
+	f := ParsePaymentFilter(r.URL.Query())
+	// 次ページの有無を知るため1件多く取る
+	rows, err := d.Queries.ListPaymentsFiltered(r.Context(), sqlc.ListPaymentsFilteredParams{
+		State: f.State, CreatedFrom: f.From, CreatedTo: f.To,
+		Limit: pageSize + 1, Offset: (f.Page - 1) * pageSize,
+	})
 	if err != nil {
 		problem.Internal("一覧取得失敗").Write(w, d.Logger)
 		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := htmlDashboardTmpl.Execute(w, map[string]any{"Payments": list}); err != nil {
-		d.Logger.Error("dashboard tmpl", "err", err)
+	view := templates.PaymentFilterView{
+		FromDate: f.FromDate, ToDate: f.ToDate, Page: int(f.Page), HasNext: len(rows) > pageSize,
 	}
-	_ = strconv.Itoa // strconvを外さないため参照維持
+	if f.State != nil {
+		view.State = string(*f.State)
+	}
+	rows = rows[:min(len(rows), pageSize)]
+	if isHTMX(r) {
+		d.render(w, r, templates.PaymentsTable(rows, view))
+		return
+	}
+	d.render(w, r, templates.PaymentsPage(d.Breaker.State(), csrfToken(r), rows, view))
+}
+
+// pageSize 一覧の1ページの件数
+const pageSize = 50
+
+// isHTMX 部分HTMLを返す要求かを判定します。
+// htmxが履歴を戻すときの取り直しはbody全体を差し替えるので、ページ全体を返す。
+func isHTMX(r *http.Request) bool {
+	return r.Header.Get("HX-Request") == "true" && r.Header.Get("HX-History-Restore-Request") != "true"
 }
 
 // Refund POST /admin/payments/{payment_id}/refund
