@@ -6,7 +6,7 @@
 - ALB（HTTPのみ、ヘルスチェック `GET /`）
 - ECS Fargate（`0.5vCPU/1GB`、desired_count=1、awsvpcネットワーク）
 - ECR（scan_on_push、直近5世代保持）
-- RDS PostgreSQL 18.4（`db.t4g.micro`、gp3 20GB、private配置、暗号化）
+- RDS PostgreSQL 18.7（`db.t4g.micro`、gp3 20GB、private配置、暗号化）
 - Secrets Manager（DB URL/Stripeキー/セッションキーをまとめて保存、タスクに環境変数として注入）
 - CloudWatch Logs（`/ecs/kessai-dev`、14日保持）
 

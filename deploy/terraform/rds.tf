@@ -13,7 +13,7 @@ resource "random_password" "db" {
 resource "aws_db_instance" "postgres" {
   identifier                  = "${var.app_name}-${var.environment}"
   engine                      = "postgres"
-  engine_version              = "18.4"
+  engine_version              = "18.7"
   instance_class              = var.db_instance_class
   allocated_storage           = var.db_allocated_storage
   storage_type                = "gp3"
