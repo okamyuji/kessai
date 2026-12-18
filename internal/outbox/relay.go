@@ -37,6 +37,8 @@ type Relay struct {
 	Now        func() time.Time
 	// Backoff retry_count(N回目のリトライ後)から次回実行時刻の相対を返します
 	Backoff func(retryCount int) time.Duration
+	// AfterCommit イベントの状態を変えたバッチのコミット後に呼ばれます。nilなら呼びません。
+	AfterCommit func()
 }
 
 // DefaultBackoff 03-basic-designの規定: 2^(retry_count-1)分 (1,2,4,8,16)。
@@ -95,6 +97,9 @@ func (r *Relay) RunOnce(ctx context.Context) (int, error) {
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return processed, fmt.Errorf("outbox: Commit: %w", err)
+	}
+	if r.AfterCommit != nil {
+		r.AfterCommit()
 	}
 	return processed, nil
 }

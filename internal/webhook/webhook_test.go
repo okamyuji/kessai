@@ -228,3 +228,62 @@ func TestWebhook_Redelivery_Idempotent(t *testing.T) {
 		t.Fatalf("Outboxも1件だけであるべき（重複追記なし）: got %d", len(obx))
 	}
 }
+
+func postWebhook(r *webhook.Receiver, body string) int {
+	req := httptest.NewRequest("POST", "/webhooks/stripe", bytes.NewReader([]byte(body)))
+	req.Header.Set("Stripe-Signature", "t=1")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	return rec.Code
+}
+
+func TestServeHTTP_calls_AfterStore_after_record(t *testing.T) {
+	pool := requirePG(t)
+	evt := stripe.Event{ID: "evt_S", Type: stripe.EventTypePaymentIntentSucceeded}
+	r := newRecv(t, pool, fixedVerify(evt))
+	calls := 0
+	r.AfterStore = func() { calls++ }
+
+	if code := postWebhook(r, `{"id":"evt_S"}`); code != 200 {
+		t.Fatalf("status=%d", code)
+	}
+	if calls != 1 {
+		t.Fatalf("AfterStore calls=%d want 1", calls)
+	}
+	// 再配信は新しい行を作らないので通知しない
+	if code := postWebhook(r, `{"id":"evt_S"}`); code != 200 {
+		t.Fatalf("再配信 status=%d", code)
+	}
+	if calls != 1 {
+		t.Fatalf("再配信後 AfterStore calls=%d want 1", calls)
+	}
+}
+
+func TestServeHTTP_skips_AfterStore_on_bad_signature_or_record_failure(t *testing.T) {
+	pool := requirePG(t)
+	q := sqlc.New(pool)
+	calls := 0
+
+	bad := newRecv(t, pool, func(_ []byte, _, _ string) (stripe.Event, error) {
+		return stripe.Event{}, errors.New("bad signature")
+	})
+	bad.AfterStore = func() { calls++ }
+	if code := postWebhook(bad, `{}`); code != 400 {
+		t.Fatalf("status=%d want 400", code)
+	}
+
+	if _, err := q.EnqueueOutboxEvent(context.Background(), sqlc.EnqueueOutboxEventParams{
+		ID: "OUTBOX-DUP-ID", EventType: "noop", Payload: []byte(`{}`),
+	}); err != nil {
+		t.Fatalf("seed outbox: %v", err)
+	}
+	failing := newRecv(t, pool, fixedVerify(stripe.Event{ID: "evt_F", Type: stripe.EventTypePaymentIntentSucceeded}))
+	failing.IDGen = &seqIDGen{ids: []string{"WEBHOOK-ROW-ID", "OUTBOX-DUP-ID"}}
+	failing.AfterStore = func() { calls++ }
+	if code := postWebhook(failing, `{"id":"evt_F"}`); code != 500 {
+		t.Fatalf("status=%d want 500", code)
+	}
+	if calls != 0 {
+		t.Fatalf("AfterStore calls=%d want 0", calls)
+	}
+}

@@ -291,3 +291,94 @@ func TestRunOnce_failed_outbox_without_webhook_event_id_still_marks_outbox_faile
 		t.Fatalf("outbox rows=%+v want 1 failed", rows)
 	}
 }
+
+// failingCommitPool Commitだけを失敗させるトランザクションを返すPool。
+type failingCommitPool struct{ inner *pgxpool.Pool }
+
+func (p failingCommitPool) Begin(ctx context.Context) (pgx.Tx, error) {
+	tx, err := p.inner.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return failingCommitTx{Tx: tx}, nil
+}
+
+type failingCommitTx struct{ pgx.Tx }
+
+func (t failingCommitTx) Commit(ctx context.Context) error {
+	_ = t.Tx.Rollback(ctx)
+	return errors.New("commit failed")
+}
+
+func countingRelay(pool outbox.Pool, q *sqlc.Queries, handlerErr error, maxRetries int) (*outbox.Relay, *int) {
+	calls := 0
+	handler := func(_ context.Context, _ pgx.Tx, _ sqlc.FetchPendingOutboxRow) error { return handlerErr }
+	r := outbox.New(pool, q, handler, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	r.MaxRetries = maxRetries
+	r.Backoff = func(int) time.Duration { return time.Minute }
+	r.AfterCommit = func() { calls++ }
+	return r, &calls
+}
+
+func TestRunOnce_calls_AfterCommit_after_successful_commit(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	q := sqlc.New(pool)
+	enqueue(t, ctx, q, "test.ok")
+
+	r, calls := countingRelay(pool, q, nil, 3)
+	if _, err := r.RunOnce(ctx); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	if *calls != 1 {
+		t.Fatalf("AfterCommit calls=%d want 1", *calls)
+	}
+}
+
+func TestRunOnce_calls_AfterCommit_when_events_are_rescheduled_or_failed(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		maxRetries int
+	}{{"rescheduled", 3}, {"failed", 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := requirePG(t)
+			ctx := context.Background()
+			q := sqlc.New(pool)
+			enqueue(t, ctx, q, "test.fail")
+
+			r, calls := countingRelay(pool, q, errors.New("boom"), tc.maxRetries)
+			if _, err := r.RunOnce(ctx); err != nil {
+				t.Fatalf("RunOnce: %v", err)
+			}
+			if *calls != 1 {
+				t.Fatalf("AfterCommit calls=%d want 1", *calls)
+			}
+		})
+	}
+}
+
+func TestRunOnce_skips_AfterCommit_when_no_events(t *testing.T) {
+	pool := requirePG(t)
+	r, calls := countingRelay(pool, sqlc.New(pool), nil, 3)
+	if _, err := r.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	if *calls != 0 {
+		t.Fatalf("AfterCommit calls=%d want 0", *calls)
+	}
+}
+
+func TestRunOnce_skips_AfterCommit_when_commit_fails(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	q := sqlc.New(pool)
+	enqueue(t, ctx, q, "test.ok")
+
+	r, calls := countingRelay(failingCommitPool{inner: pool}, q, nil, 3)
+	if _, err := r.RunOnce(ctx); err == nil {
+		t.Fatal("Commit失敗はエラーを返すべき")
+	}
+	if *calls != 0 {
+		t.Fatalf("AfterCommit calls=%d want 0", *calls)
+	}
+}

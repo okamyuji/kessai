@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -17,7 +16,6 @@ import (
 	"github.com/golang-migrate/migrate/v4"
 	_ "github.com/golang-migrate/migrate/v4/database/postgres"
 	_ "github.com/golang-migrate/migrate/v4/source/file"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
 	stripe "github.com/stripe/stripe-go/v87"
@@ -81,6 +79,7 @@ func main() {
 
 	// Webhook受信
 	webhookRecv := webhook.New(lg, pool, q, idgen.NewDefault(), cfg.StripeWebhookSecret)
+	webhookRecv.AfterStore = func() { sseHub.Publish("webhook.received", "{}") }
 
 	// 初期管理者の作成（FR-D3）。ADMIN_EMAILとADMIN_INITIAL_PASSWORDが揃っていて未作成のときのみ作成
 	if err := admin.EnsureInitialAdmin(context.Background(), q, idgen.NewDefault(), cfg.AdminEmail, cfg.AdminInitialPassword); err != nil {
@@ -107,15 +106,9 @@ func main() {
 
 	// Outbox リレー・housekeeping を goroutine で起動
 	obxHandler := outboxhandler.New(q, uc, store, idgen.NewDefault(), lg)
-	relay := outbox.New(pool, q, func(ctx context.Context, tx pgx.Tx, evt sqlc.FetchPendingOutboxRow) error {
-		err := obxHandler.Handle(ctx, tx, evt)
-		if err == nil {
-			// 状態更新完了をSSEへ通知（購読者は /admin/events に接続したログイン済みの管理者）
-			payload, _ := json.Marshal(map[string]any{"type": evt.EventType, "id": evt.ID})
-			sseHub.Publish("outbox.processed", string(payload))
-		}
-		return err
-	}, lg)
+	relay := outbox.New(pool, q, obxHandler.Handle, lg)
+	// コミット後に通知する。コミット前だと、画面が取り直しても古い状態が見える
+	relay.AfterCommit = func() { sseHub.Publish("outbox.updated", "{}") }
 	hkRunner := housekeeping.New(q, &housekeeping.PoolAdapter{Pool: pool}, idgen.NewDefault(), lg,
 		housekeeping.ExpiryPolicy{CheckoutExpiryMinutes: cfg.CheckoutExpiryMinutes, AuthExpiryDays: cfg.AuthExpiryDays})
 
@@ -211,7 +204,7 @@ func newAdminMux(d *admin.Deps, events http.HandlerFunc) *http.ServeMux {
 	mux.HandleFunc("POST /login", d.Login)
 	mux.HandleFunc("POST /logout", d.Logout)
 	mux.Handle("GET /", d.RequireAuth(http.HandlerFunc(d.Dashboard)))
-	mux.Handle("GET /events", d.RequireAuth(events))
+	mux.Handle("GET /events/stream", d.RequireAuth(events))
 	mux.Handle("POST /payments/{payment_id}/refund", d.RequireAuth(http.HandlerFunc(d.Refund)))
 	mux.Handle("POST /payments/{payment_id}/capture", d.RequireAuth(http.HandlerFunc(d.Capture)))
 	return mux

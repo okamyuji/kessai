@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/okamyuji/kessai/internal/admin"
 	"github.com/okamyuji/kessai/internal/payment/stripeclient"
@@ -49,6 +50,7 @@ func TestNewAdminMuxRequiresLoginForProtectedRoutes(t *testing.T) {
 	routes := []struct{ method, path string }{
 		{http.MethodGet, "/"},
 		{http.MethodGet, "/events"},
+		{http.MethodGet, "/events/stream"},
 		{http.MethodPost, "/payments/p1/refund"},
 		{http.MethodPost, "/payments/p1/capture"},
 	}
@@ -63,5 +65,24 @@ func TestNewAdminMuxRequiresLoginForProtectedRoutes(t *testing.T) {
 	}
 	if eventsCalled {
 		t.Fatal("未ログインでイベント配信を始めてはいけない")
+	}
+}
+
+type fixedSessions struct{}
+
+func (fixedSessions) CreateSession(context.Context, string, time.Duration) (string, error) {
+	return "sid", nil
+}
+func (fixedSessions) LookupSession(context.Context, string) (string, error) { return "admin-1", nil }
+func (fixedSessions) DestroySession(context.Context, string) error          { return nil }
+
+func TestNewAdminMuxRoutesEventsStreamToSSEHandler(t *testing.T) {
+	eventsCalled := false
+	mux := newAdminMux(&admin.Deps{Sessions: fixedSessions{}}, func(http.ResponseWriter, *http.Request) { eventsCalled = true })
+	req := httptest.NewRequest(http.MethodGet, "/events/stream", nil)
+	req.AddCookie(&http.Cookie{Name: admin.SessionCookieName, Value: "sid"})
+	mux.ServeHTTP(httptest.NewRecorder(), req)
+	if !eventsCalled {
+		t.Fatal("ログイン済みの GET /events/stream はSSEハンドラへ届くべき")
 	}
 }

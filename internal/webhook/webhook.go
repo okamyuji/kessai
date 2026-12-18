@@ -35,6 +35,8 @@ type Receiver struct {
 	IDGen         idgen.Generator
 	SigningSecret string
 	Verify        func(payload []byte, header, secret string) (stripe.Event, error)
+	// AfterStore 新しいイベントの記録をコミットした後に呼ばれます。再配信では呼びません。nilなら呼びません。
+	AfterStore func()
 }
 
 // New Verifyに stripe-go の ConstructEvent を注入した Receiver を返します。
@@ -65,10 +67,14 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		problem.Validation("署名不正").Write(w, r.Logger)
 		return
 	}
-	if err := r.record(req.Context(), evt, body); err != nil {
+	stored, err := r.record(req.Context(), evt, body)
+	if err != nil {
 		r.Logger.Error("webhook記録失敗", "err", err, "stripe_event_id", evt.ID)
 		problem.Internal("記録失敗").Write(w, r.Logger)
 		return
+	}
+	if stored && r.AfterStore != nil {
+		r.AfterStore()
 	}
 	// Stripeは200-299を成功と判定する。同期処理はここで打ち切り、後続はOutboxで実行。
 	w.WriteHeader(http.StatusOK)
@@ -76,11 +82,12 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 // record webhook_eventsへの挿入とOutboxへの処理イベント追記を同一トランザクションで行います。
 // 片方だけ成功して残ると、再配信が重複扱いで200を返しイベントが永久に処理されないため、原子性が必須です。
-// 再配信はstripe_event_id一意制約で0行になり、pgx.ErrNoRowsを受けて成功扱いにします。
-func (r *Receiver) record(ctx context.Context, evt stripe.Event, raw []byte) error {
+// 再配信はstripe_event_id一意制約で0行になり、pgx.ErrNoRowsを受けて成功扱い（記録なし）にします。
+// 戻り値のboolは、新しいイベントを記録してコミットしたときにtrueです。
+func (r *Receiver) record(ctx context.Context, evt stripe.Event, raw []byte) (bool, error) {
 	tx, err := r.Pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("begin tx: %w", err)
+		return false, fmt.Errorf("begin tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	qTx := r.Queries.WithTx(tx)
@@ -95,9 +102,9 @@ func (r *Receiver) record(ctx context.Context, evt stripe.Event, raw []byte) err
 		if errors.Is(err, pgx.ErrNoRows) {
 			// 再配信。処理済みなので成功扱い
 			r.Logger.Debug("webhook再配信をスキップ", "stripe_event_id", evt.ID)
-			return nil
+			return false, nil
 		}
-		return fmt.Errorf("TryInsertWebhookEvent: %w", err)
+		return false, fmt.Errorf("TryInsertWebhookEvent: %w", err)
 	}
 	// Outboxに処理イベントを積む。ペイロードは受信IDのみ（詳細はwebhook_eventsから引く）
 	payload, _ := json.Marshal(map[string]string{
@@ -109,7 +116,10 @@ func (r *Receiver) record(ctx context.Context, evt stripe.Event, raw []byte) err
 		EventType: string(evt.Type),
 		Payload:   payload,
 	}); err != nil {
-		return fmt.Errorf("EnqueueOutboxEvent: %w", err)
+		return false, fmt.Errorf("EnqueueOutboxEvent: %w", err)
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("commit: %w", err)
+	}
+	return true, nil
 }
