@@ -54,7 +54,7 @@ type Argon2Params struct {
 	SaltLen uint32
 }
 
-// DefaultArgon2Params OWASP Argon2id 推奨（2024年時点）: Time=2, Memory=64MiB, Threads=1, KeyLen=32
+// DefaultArgon2Params Time=2, Memory=64MiB, Threads=1, KeyLen=32。OWASPが最低限とするm=19MiB, t=2, p=1よりメモリを多く取る
 func DefaultArgon2Params() Argon2Params {
 	return Argon2Params{Time: 2, Memory: 64 * 1024, Threads: 1, KeyLen: 32, SaltLen: 16}
 }

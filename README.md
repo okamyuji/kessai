@@ -124,7 +124,7 @@ stripe-mockで確認できるのは、サーバ側でPaymentIntentを作成し�
 testcontainers-goがPostgreSQLコンテナを1つ起動してテスト間で共有します。Docker（macOSではColima推奨）が必要です。
 
 ```bash
-make test        # ユニット+リポジトリ層+HTTP層 全19パッケージ
+make test        # ユニット+リポジトリ層+HTTP層
 make crap        # CRAP<15チェック（内部パッケージ全関数）
 make lint        # doclint/gofmt/vet/golangci-lint/staticcheck/govulncheck/build
 ```
