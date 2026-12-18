@@ -1,0 +1,13 @@
+# sqlc と templ の生成物。手で直せないので slop-gate の計測から外す。生成ファイルを足したらここにも足す。
+internal/platform/sqlc/admin.sql.go
+internal/platform/sqlc/db.go
+internal/platform/sqlc/idempotency.sql.go
+internal/platform/sqlc/ledger.sql.go
+internal/platform/sqlc/models.go
+internal/platform/sqlc/outbox.sql.go
+internal/platform/sqlc/payments.sql.go
+internal/platform/sqlc/products.sql.go
+internal/platform/sqlc/querier.go
+internal/platform/sqlc/webhook.sql.go
+web/templates/checkout_templ.go
+web/templates/layout_templ.go

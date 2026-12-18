@@ -30,12 +30,17 @@ type Querier interface {
 	InsertLedgerEntry(ctx context.Context, arg InsertLedgerEntryParams) error
 	InsertPaymentTransition(ctx context.Context, arg InsertPaymentTransitionParams) error
 	ListAuditLogs(ctx context.Context, limit int32) ([]AuditLog, error)
+	ListAuditLogsBySubject(ctx context.Context, arg ListAuditLogsBySubjectParams) ([]AuditLog, error)
 	ListLedgerByPayment(ctx context.Context, paymentID string) ([]LedgerEntry, error)
 	ListOutboxEvents(ctx context.Context, limit int32) ([]OutboxEvent, error)
+	ListOutboxEventsByWebhookEventIDs(ctx context.Context, webhookEventIds []string) ([]OutboxEvent, error)
 	ListPaymentTransitions(ctx context.Context, paymentID string) ([]PaymentTransition, error)
 	ListPayments(ctx context.Context, arg ListPaymentsParams) ([]Payment, error)
+	// 期間は [created_from, created_to) の半開区間。NULLの条件は絞り込まない。
+	ListPaymentsFiltered(ctx context.Context, arg ListPaymentsFilteredParams) ([]Payment, error)
 	ListProducts(ctx context.Context, limit int32) ([]Product, error)
 	ListWebhookEvents(ctx context.Context, limit int32) ([]WebhookEvent, error)
+	ListWebhookEventsByPaymentIntent(ctx context.Context, paymentIntentID string) ([]WebhookEvent, error)
 	MarkOutboxDone(ctx context.Context, id string) error
 	// Webhook由来のイベントなら、対応するwebhook_eventsも同じ文でfailedにする。
 	MarkOutboxFailed(ctx context.Context, arg MarkOutboxFailedParams) error

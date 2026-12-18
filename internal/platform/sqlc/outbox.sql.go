@@ -137,6 +137,43 @@ func (q *Queries) ListOutboxEvents(ctx context.Context, limit int32) ([]OutboxEv
 	return items, nil
 }
 
+const listOutboxEventsByWebhookEventIDs = `-- name: ListOutboxEventsByWebhookEventIDs :many
+SELECT id, event_type, payload, status, retry_count, next_attempt_at, last_error, created_at, processed_at
+FROM outbox_events
+WHERE payload->>'webhook_event_id' = ANY($1::text[])
+ORDER BY created_at ASC
+`
+
+func (q *Queries) ListOutboxEventsByWebhookEventIDs(ctx context.Context, webhookEventIds []string) ([]OutboxEvent, error) {
+	rows, err := q.db.Query(ctx, listOutboxEventsByWebhookEventIDs, webhookEventIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []OutboxEvent{}
+	for rows.Next() {
+		var i OutboxEvent
+		if err := rows.Scan(
+			&i.ID,
+			&i.EventType,
+			&i.Payload,
+			&i.Status,
+			&i.RetryCount,
+			&i.NextAttemptAt,
+			&i.LastError,
+			&i.CreatedAt,
+			&i.ProcessedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markOutboxDone = `-- name: MarkOutboxDone :exec
 UPDATE outbox_events SET status = 'done', processed_at = now(), last_error = NULL WHERE id = $1
 `

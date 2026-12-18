@@ -7,6 +7,8 @@ package sqlc
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const addRefundedAmount = `-- name: AddRefundedAmount :one
@@ -190,6 +192,60 @@ type ListPaymentsParams struct {
 
 func (q *Queries) ListPayments(ctx context.Context, arg ListPaymentsParams) ([]Payment, error) {
 	rows, err := q.db.Query(ctx, listPayments, arg.Limit, arg.Offset, arg.State)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Payment{}
+	for rows.Next() {
+		var i Payment
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProductID,
+			&i.AmountJpy,
+			&i.RefundedJpy,
+			&i.State,
+			&i.StripePaymentIntentID,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPaymentsFiltered = `-- name: ListPaymentsFiltered :many
+SELECT id, product_id, amount_jpy, refunded_jpy, state, stripe_payment_intent_id, created_at, updated_at
+FROM payments
+WHERE ($1::payment_state IS NULL OR state = $1::payment_state)
+  AND ($2::timestamptz IS NULL OR created_at >= $2::timestamptz)
+  AND ($3::timestamptz IS NULL OR created_at < $3::timestamptz)
+ORDER BY created_at DESC
+LIMIT $5 OFFSET $4
+`
+
+type ListPaymentsFilteredParams struct {
+	State       *PaymentState
+	CreatedFrom pgtype.Timestamptz
+	CreatedTo   pgtype.Timestamptz
+	Offset      int32
+	Limit       int32
+}
+
+// 期間は [created_from, created_to) の半開区間。NULLの条件は絞り込まない。
+func (q *Queries) ListPaymentsFiltered(ctx context.Context, arg ListPaymentsFilteredParams) ([]Payment, error) {
+	rows, err := q.db.Query(ctx, listPaymentsFiltered,
+		arg.State,
+		arg.CreatedFrom,
+		arg.CreatedTo,
+		arg.Offset,
+		arg.Limit,
+	)
 	if err != nil {
 		return nil, err
 	}

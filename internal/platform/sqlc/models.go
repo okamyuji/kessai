@@ -54,6 +54,16 @@ func (ns NullLedgerAccount) Value() (driver.Value, error) {
 	return string(ns.LedgerAccount), nil
 }
 
+func (e LedgerAccount) Valid() bool {
+	switch e {
+	case LedgerAccountPspReceivable,
+		LedgerAccountSales,
+		LedgerAccountRefunds:
+		return true
+	}
+	return false
+}
+
 type LedgerSide string
 
 const (
@@ -94,6 +104,15 @@ func (ns NullLedgerSide) Value() (driver.Value, error) {
 		return nil, nil
 	}
 	return string(ns.LedgerSide), nil
+}
+
+func (e LedgerSide) Valid() bool {
+	switch e {
+	case LedgerSideDebit,
+		LedgerSideCredit:
+		return true
+	}
+	return false
 }
 
 type OutboxStatus string
@@ -138,6 +157,17 @@ func (ns NullOutboxStatus) Value() (driver.Value, error) {
 		return nil, nil
 	}
 	return string(ns.OutboxStatus), nil
+}
+
+func (e OutboxStatus) Valid() bool {
+	switch e {
+	case OutboxStatusPending,
+		OutboxStatusProcessing,
+		OutboxStatusDone,
+		OutboxStatusFailed:
+		return true
+	}
+	return false
 }
 
 type PaymentState string
@@ -188,6 +218,21 @@ func (ns NullPaymentState) Value() (driver.Value, error) {
 	return string(ns.PaymentState), nil
 }
 
+func (e PaymentState) Valid() bool {
+	switch e {
+	case PaymentStateCreated,
+		PaymentStateAuthorized,
+		PaymentStateCaptured,
+		PaymentStateCanceled,
+		PaymentStateExpired,
+		PaymentStateFailed,
+		PaymentStatePartiallyRefunded,
+		PaymentStateRefunded:
+		return true
+	}
+	return false
+}
+
 type WebhookStatus string
 
 const (
@@ -229,6 +274,16 @@ func (ns NullWebhookStatus) Value() (driver.Value, error) {
 		return nil, nil
 	}
 	return string(ns.WebhookStatus), nil
+}
+
+func (e WebhookStatus) Valid() bool {
+	switch e {
+	case WebhookStatusReceived,
+		WebhookStatusProcessed,
+		WebhookStatusFailed:
+		return true
+	}
+	return false
 }
 
 type AdminSession struct {

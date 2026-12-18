@@ -45,3 +45,13 @@ SELECT id, payment_id, from_state, to_state, event, actor, created_at
 FROM payment_transitions
 WHERE payment_id = $1
 ORDER BY created_at ASC;
+
+-- name: ListPaymentsFiltered :many
+-- 期間は [created_from, created_to) の半開区間。NULLの条件は絞り込まない。
+SELECT id, product_id, amount_jpy, refunded_jpy, state, stripe_payment_intent_id, created_at, updated_at
+FROM payments
+WHERE (sqlc.narg('state')::payment_state IS NULL OR state = sqlc.narg('state')::payment_state)
+  AND (sqlc.narg('created_from')::timestamptz IS NULL OR created_at >= sqlc.narg('created_from')::timestamptz)
+  AND (sqlc.narg('created_to')::timestamptz IS NULL OR created_at < sqlc.narg('created_to')::timestamptz)
+ORDER BY created_at DESC
+LIMIT sqlc.arg('limit') OFFSET sqlc.arg('offset');

@@ -38,3 +38,9 @@ SELECT id, event_type, payload, status, retry_count, next_attempt_at, last_error
 FROM outbox_events
 ORDER BY created_at DESC
 LIMIT $1;
+
+-- name: ListOutboxEventsByWebhookEventIDs :many
+SELECT id, event_type, payload, status, retry_count, next_attempt_at, last_error, created_at, processed_at
+FROM outbox_events
+WHERE payload->>'webhook_event_id' = ANY(sqlc.arg('webhook_event_ids')::text[])
+ORDER BY created_at ASC;

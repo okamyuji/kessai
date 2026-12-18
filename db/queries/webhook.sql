@@ -13,3 +13,9 @@ SELECT id, stripe_event_id, event_type, payload, status, received_at, processed_
 FROM webhook_events
 ORDER BY received_at DESC
 LIMIT $1;
+
+-- name: ListWebhookEventsByPaymentIntent :many
+SELECT id, stripe_event_id, event_type, payload, status, received_at, processed_at
+FROM webhook_events
+WHERE payload->'data'->'object'->>'id' = sqlc.arg('payment_intent_id')::text
+ORDER BY received_at ASC;
