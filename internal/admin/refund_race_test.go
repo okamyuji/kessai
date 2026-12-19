@@ -60,10 +60,6 @@ func assertNoDoubleRefund(t *testing.T, pool *pgxpool.Pool, n int) {
 	paymentID, deps, _, stripe := setupCapturedPayment(t, ctx, pool)
 	racing := *deps
 	racing.Queries = sqlc.New(&beforeNthQuery{DBTX: pool, n: n, hook: func() {
-		// 後続の要求がStripeへ送った後の割り込みは、先行ではなく正当な2回目の返金になる
-		if len(stripe.seqs) > 0 {
-			return
-		}
 		if _, err := deps.ExecuteRefund(ctx, paymentID, money.MustNew(300), "先行", "admin-1"); err != nil {
 			t.Errorf("先行の返金: %v", err)
 		}

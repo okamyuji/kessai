@@ -383,8 +383,8 @@ var ErrRefundedChanged = errors.New("admin: 画面表示後に返金累計が変
 var ErrPaymentNotFound = errors.New("admin: payment not found")
 
 // ExecuteRefund 業務ロジック本体。テストからも直接呼べる。
-// 手順: (1) 取引取得と超過検証、(2) StripeへRefund、(3) 遷移テーブル駆動でstate更新+履歴+
-// refunded_jpy加算+ledger記帳、を同一トランザクションで反映。
+// 手順: (1) 取引取得と超過検証、(2) StripeへRefund、(3) ledger記帳+refunded_jpy加算+
+// 遷移テーブル駆動のstate更新と履歴+監査ログ、を同一トランザクションで反映。
 func (d *Deps) ExecuteRefund(ctx context.Context, paymentID string, amount money.JPY, reason, adminID string) (*RefundResult, error) {
 	return d.executeRefund(ctx, paymentID, nil, amount, reason, adminID)
 }
