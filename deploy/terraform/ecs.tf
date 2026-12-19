@@ -64,12 +64,12 @@ locals {
 
   # Secrets Manager から各キーを個別に環境変数へ写す
   secrets = [
-    { name = "DATABASE_URL",           valueFrom = "${aws_secretsmanager_secret.app.arn}:DATABASE_URL::" },
-    { name = "STRIPE_SECRET_KEY",      valueFrom = "${aws_secretsmanager_secret.app.arn}:STRIPE_SECRET_KEY::" },
+    { name = "DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.app.arn}:DATABASE_URL::" },
+    { name = "STRIPE_SECRET_KEY", valueFrom = "${aws_secretsmanager_secret.app.arn}:STRIPE_SECRET_KEY::" },
     { name = "STRIPE_PUBLISHABLE_KEY", valueFrom = "${aws_secretsmanager_secret.app.arn}:STRIPE_PUBLISHABLE_KEY::" },
-    { name = "STRIPE_WEBHOOK_SECRET",  valueFrom = "${aws_secretsmanager_secret.app.arn}:STRIPE_WEBHOOK_SECRET::" },
-    { name = "SESSION_SIGNING_KEY",    valueFrom = "${aws_secretsmanager_secret.app.arn}:SESSION_SIGNING_KEY::" },
-    { name = "ADMIN_EMAIL",            valueFrom = "${aws_secretsmanager_secret.app.arn}:ADMIN_EMAIL::" },
+    { name = "STRIPE_WEBHOOK_SECRET", valueFrom = "${aws_secretsmanager_secret.app.arn}:STRIPE_WEBHOOK_SECRET::" },
+    { name = "SESSION_SIGNING_KEY", valueFrom = "${aws_secretsmanager_secret.app.arn}:SESSION_SIGNING_KEY::" },
+    { name = "ADMIN_EMAIL", valueFrom = "${aws_secretsmanager_secret.app.arn}:ADMIN_EMAIL::" },
     { name = "ADMIN_INITIAL_PASSWORD", valueFrom = "${aws_secretsmanager_secret.app.arn}:ADMIN_INITIAL_PASSWORD::" },
   ]
 }
@@ -89,13 +89,13 @@ resource "aws_ecs_task_definition" "app" {
   }
 
   container_definitions = jsonencode([{
-    name      = var.app_name
-    image     = local.image_uri
-    essential = true
+    name         = var.app_name
+    image        = local.image_uri
+    essential    = true
     portMappings = [{ containerPort = var.container_port, protocol = "tcp" }]
     environment = [
-      { name = "HTTP_ADDR",   value = "0.0.0.0:${var.container_port}" },
-      { name = "LOG_LEVEL",   value = "info" },
+      { name = "HTTP_ADDR", value = "0.0.0.0:${var.container_port}" },
+      { name = "LOG_LEVEL", value = "info" },
       { name = "CAPTURE_MODE", value = "manual" },
       { name = "CHECKOUT_EXPIRY_MINUTES", value = "60" },
       { name = "AUTH_EXPIRY_DAYS", value = "21" },
