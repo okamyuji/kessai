@@ -34,7 +34,7 @@ func EnsureInitialAdmin(ctx context.Context, q *sqlc.Queries, ids idgen.Generato
 		return fmt.Errorf("admin: GetAdminUserByEmail: %w", err)
 	}
 	if password == "" {
-		return errors.New("admin: 管理者がいないのにADMIN_INITIAL_PASSWORDが未設定")
+		return errors.New("admin: ADMIN_EMAILの管理者がいないのにADMIN_INITIAL_PASSWORDが未設定")
 	}
 	hash, err := HashPassword(password, DefaultArgon2Params())
 	if err != nil {
