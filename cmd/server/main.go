@@ -206,6 +206,7 @@ func newAdminMux(d *admin.Deps, events http.HandlerFunc) *http.ServeMux {
 	mux.HandleFunc("POST /logout", d.Logout)
 	mux.Handle("GET /", d.RequireAuth(http.HandlerFunc(d.Dashboard)))
 	mux.Handle("GET /events/stream", d.RequireAuth(events))
+	mux.Handle("GET /payments/{payment_id}", d.RequireAuth(http.HandlerFunc(d.Detail)))
 	mux.Handle("POST /payments/{payment_id}/refund", d.RequireAuth(http.HandlerFunc(d.Refund)))
 	mux.Handle("POST /payments/{payment_id}/capture", d.RequireAuth(http.HandlerFunc(d.Capture)))
 	return mux

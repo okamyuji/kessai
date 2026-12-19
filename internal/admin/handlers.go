@@ -235,8 +235,7 @@ func (d *Deps) Refund(w http.ResponseWriter, r *http.Request) {
 		d.translateRefundError(w, err)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(res)
+	d.writeActionResult(w, r, res)
 }
 
 // Capture POST /admin/payments/{payment_id}/capture
@@ -247,6 +246,17 @@ func (d *Deps) Capture(w http.ResponseWriter, r *http.Request) {
 	res, err := d.ExecuteCapture(r.Context(), paymentID, adminID)
 	if err != nil {
 		d.translateRefundError(w, err)
+		return
+	}
+	d.writeActionResult(w, r, res)
+}
+
+// writeActionResult 返金とキャプチャの成功応答。htmxからの要求には、画面を読み直させる204を返します。
+// それ以外の要求には、既存のJSON APIのとおり結果をJSONで返す。
+func (d *Deps) writeActionResult(w http.ResponseWriter, r *http.Request, res any) {
+	if isHTMX(r) {
+		w.Header().Set("HX-Refresh", "true")
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

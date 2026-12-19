@@ -51,6 +51,7 @@ func TestNewAdminMuxRequiresLoginForProtectedRoutes(t *testing.T) {
 		{http.MethodGet, "/"},
 		{http.MethodGet, "/events"},
 		{http.MethodGet, "/events/stream"},
+		{http.MethodGet, "/payments/p1"},
 		{http.MethodPost, "/payments/p1/refund"},
 		{http.MethodPost, "/payments/p1/capture"},
 	}

@@ -12,3 +12,4 @@ internal/platform/sqlc/webhook.sql.go
 web/templates/checkout_templ.go
 web/templates/layout_templ.go
 web/templates/admin_templ.go
+web/templates/admin_detail_templ.go
