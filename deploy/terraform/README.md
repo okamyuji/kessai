@@ -4,7 +4,7 @@
 
 - CloudFront（ブラウザとStripeのWebhookはここのHTTPS `https://*.cloudfront.net` を使う。キャッシュはしない）
 - VPC（`/16`、AZ×2、publicとprivateのサブネット各1組、NAT×1でコスト抑制）
-- ALB（HTTPのみ、ヘルスチェック `GET /healthz`、CloudFrontからの受信だけを許可し、この配信が付ける秘密のヘッダがない要求は403で断る）
+- ALB（HTTPのみ、ヘルスチェック `GET /healthz`、CloudFrontからの受信だけを許可し、この配信が付ける秘密のヘッダがない要求は403で断る。直接の接続はセキュリティグループで届かない）
 - ECS Fargate（`0.5vCPU/1GB`、desired_count=1、awsvpcネットワーク）
 - ECR（scan_on_push、直近5世代保持）
 - RDS PostgreSQL 18.7（`db.t4g.micro`、gp3 20GB、private配置、暗号化）
@@ -13,14 +13,14 @@
 
 ## 変数
 
-`terraform.tfvars` に少なくとも以下を設定してください。`session_signing_key` は `openssl rand -hex 32` で生成します。`admin_initial_password` はDBに管理者がいないときに、`admin_email` の管理者を作るのに使います。どちらも例の値のままではアプリが起動しません。
+`terraform.tfvars` に少なくとも以下を設定してください。`session_signing_key` は `openssl rand -hex 32` で生成します。`admin_initial_password` は、`admin_email` の管理者がDBにいないときにその管理者を作るのに使い、推測されにくい値（`openssl rand -base64 18` など）にします。どちらも例の値のままではアプリが起動しません。
 
 ```hcl
 stripe_secret_key      = "sk_test_xxxxx"
 stripe_publishable_key = "pk_test_xxxxx"
 stripe_webhook_secret  = "whsec_xxxxx"
 admin_email            = "admin@example.com"
-admin_initial_password = "推測されにくい値（openssl rand -base64 18 など）"
+admin_initial_password = "please-change-me"
 session_signing_key    = "please-generate-32bytes-random-string!!"
 ```
 
@@ -52,7 +52,7 @@ curl -w "\ntime=%{time_total}s\n" $(terraform output -raw app_url)/healthz
 echo "$(terraform output -raw app_url)/webhooks/stripe"
 ```
 
-管理画面は `$(terraform output -raw app_url)/admin/login` から、`admin_email` と `admin_initial_password` でログインします。セッションのCookieにはSecureが付くので、HTTPSのCloudFrontを通す必要があります。ALBのURLへ直接つなぐと403です。
+管理画面は `$(terraform output -raw app_url)/admin/login` から、`admin_email` と `admin_initial_password` でログインします。セッションのCookieにはSecureが付くので、HTTPSのCloudFrontを通す必要があります。ALBのURLへ直接つないでも、セキュリティグループが受け付けないので応答はありません。
 
 アプリはX-Forwarded-Forの末尾から2番目（CloudFrontが足した利用者のIPアドレス）を回数制限の鍵にします（タスク定義の `TRUSTED_PROXY_HOPS=2`）。
 

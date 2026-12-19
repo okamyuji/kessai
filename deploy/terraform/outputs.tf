@@ -4,7 +4,7 @@ output "app_url" {
 }
 
 output "alb_dns" {
-  description = "ALBのDNS名（CloudFrontを通らない要求は403になるので、ブラウザからは開けない）"
+  description = "ALBのDNS名（セキュリティグループがCloudFrontからの受信だけを許すので、ブラウザからは開けない）"
   value       = aws_lb.app.dns_name
 }
 

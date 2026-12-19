@@ -94,7 +94,7 @@ variable "admin_email" {
 }
 
 variable "admin_initial_password" {
-  description = "初期adminのパスワード。DBに管理者がいないときだけ使われる"
+  description = "初期adminのパスワード。admin_emailの管理者がDBにいないときに、その管理者を作るのに使う"
   type        = string
   sensitive   = true
 }
