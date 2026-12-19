@@ -29,7 +29,7 @@ enable_budget_mode = true
 
 ## 使わない時間帯の停止
 
-Terraform を残したまま以下で費用を最小化できます。
+Terraform を残したまま以下で費用を最小化できます。コマンドは `service_name` と `db_identifier` の出力を読むので、それより前の設定で作った環境では先に `terraform apply` で出力を足してください。
 
 ```bash
 # ECSタスク数を0にする（Fargate料金停止）
