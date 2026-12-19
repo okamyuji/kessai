@@ -9,7 +9,7 @@
 - ECR（scan_on_push、直近5世代保持）
 - RDS PostgreSQL 18.7（`db.t4g.micro`、gp3 20GB、private配置、暗号化）
 - Secrets Manager（DB URL/Stripeキー/セッションキー/初期管理者をまとめて保存、タスクに環境変数として注入）
-- CloudWatch Logs（`/ecs/kessai-dev`、14日保持）
+- CloudWatch Logs（`/ecs/<app_name>-<environment>`、既定は`/ecs/kessai-dev`、14日保持）
 
 ## 変数
 
@@ -40,22 +40,23 @@ terraform apply plan.tfplan
 # 3. アプリのイメージを ECR へ push（terraform 出力の repository_url を使う）
 aws ecr get-login-password --region ap-northeast-1 \
   | docker login --username AWS --password-stdin $(terraform output -raw ecr_repository_url)
-docker build -t kessai:latest ../..
+docker build --platform linux/arm64 -t kessai:latest ../..
 docker tag kessai:latest $(terraform output -raw ecr_repository_url):latest
 docker push $(terraform output -raw ecr_repository_url):latest
 
 # 4. ECS サービスの再デプロイ（新イメージを反映）
-aws ecs update-service --cluster $(terraform output -raw cluster_name) --service kessai-dev --force-new-deployment
+aws ecs update-service --cluster $(terraform output -raw cluster_name) --service $(terraform output -raw service_name) --force-new-deployment
 
 # 5. 動作確認（マイグレーションはアプリの起動時に当たる）
 curl -w "\ntime=%{time_total}s\n" $(terraform output -raw app_url)/healthz
 
-# 6. StripeのWebhookの送信先を登録する
+# 6. StripeのWebhookの送信先を登録する。購読するイベントは payment_intent.amount_capturable_updated、
+#    payment_intent.succeeded、payment_intent.payment_failed、payment_intent.canceled の4種類
 echo "$(terraform output -raw app_url)/webhooks/stripe"
 
 # 7. 登録した送信先の署名シークレット（whsec_...）を terraform.tfvars の stripe_webhook_secret に書き、反映する
 terraform apply
-aws ecs update-service --cluster $(terraform output -raw cluster_name) --service kessai-dev --force-new-deployment
+aws ecs update-service --cluster $(terraform output -raw cluster_name) --service $(terraform output -raw service_name) --force-new-deployment
 ```
 
 署名シークレットはStripeが送信先ごとに発行するので、送信先を登録するまで分かりません。applyの後に再デプロイが要るのは、タスクが起動時にSecrets Managerから値を読み、再デプロイしないと古い値で署名を検証してWebhookを拒否するためです。

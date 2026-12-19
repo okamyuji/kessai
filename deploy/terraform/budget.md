@@ -33,10 +33,10 @@ Terraform を残したまま以下で費用を最小化できます。
 
 ```bash
 # ECSタスク数を0にする（Fargate料金停止）
-aws ecs update-service --cluster kessai-dev --service kessai-dev --desired-count 0
+aws ecs update-service --cluster $(terraform output -raw cluster_name) --service $(terraform output -raw service_name) --desired-count 0
 
 # RDSインスタンス停止（7日で自動再起動される制限あり）
-aws rds stop-db-instance --db-instance-identifier kessai-dev
+aws rds stop-db-instance --db-instance-identifier $(terraform output -raw db_identifier)
 ```
 
 完全撤退は `terraform destroy` で全リソース削除、次回は `terraform apply` で数分で復元できます。
