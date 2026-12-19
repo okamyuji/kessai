@@ -900,7 +900,7 @@ func TestRefund_rejects_when_refunded_total_changed_since_page_load(t *testing.T
 		if rr.Code != tc.want {
 			t.Errorf("%s: status=%d want %d", tc.body, rr.Code, tc.want)
 		}
-		if tc.want == http.StatusConflict && !strings.Contains(rr.Body.String(), "画面を開き直して") {
+		if !strings.Contains(rr.Body.String(), "画面を開き直して") {
 			t.Errorf("body=%s", rr.Body.String())
 		}
 	}

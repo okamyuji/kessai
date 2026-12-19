@@ -241,7 +241,7 @@ func (d *Deps) Refund(w http.ResponseWriter, r *http.Request) {
 	}
 	shown, err := strconv.ParseInt(r.PostForm.Get("refunded_jpy"), 10, 64)
 	if err != nil {
-		problem.Validation("refunded_jpyは整数").Write(w, d.Logger)
+		problem.Validation("画面が古い可能性があります。画面を開き直してから操作し直してください").Write(w, d.Logger)
 		return
 	}
 	// 応答を受け取れずに送り直した返金が、次の連番で二重に確定しないよう、画面を開いた時点の累計と比べる
