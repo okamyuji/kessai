@@ -32,6 +32,9 @@ enable_budget_mode = true
 Terraform を残したまま以下で費用を最小化できます。コマンドは `service_name` と `db_identifier` の出力を読むので、それより前の設定で作った環境では先に `terraform apply` で出力を足してください。
 
 ```bash
+# terraform output が state を読めるよう、リポジトリのルートから移る
+cd deploy/terraform
+
 # ECSタスク数を0にする（Fargate料金停止）
 aws ecs update-service --cluster $(terraform output -raw cluster_name) --service $(terraform output -raw service_name) --desired-count 0
 
