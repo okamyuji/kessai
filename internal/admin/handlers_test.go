@@ -861,6 +861,7 @@ func TestLogin_IPRateLimit_KeysOnProxyAppendedIP(t *testing.T) {
 		LoginLimiter: admin.NewRateLimiter(time.Minute, 100),
 		IPLimiter:    admin.NewRateLimiter(time.Minute, 3),
 		SessionTTL:   time.Hour,
+		ProxyHops:    1,
 	}
 	login := func(i int, proxyIP string) int {
 		r := newPOST(t, "/admin/login", fmt.Sprintf("email=ip%d@example.com&password=x", i))

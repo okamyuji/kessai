@@ -26,7 +26,7 @@ type Config struct {
 	AdminEmail            string
 	AdminInitialPassword  string // 初期作成後は削除可能
 	SessionSigningKey     string
-	TrustedProxyHops      int // X-Forwarded-Forに値を足す信頼した中継の段数。ALBだけなら1、CloudFrontとALBなら2
+	TrustedProxyHops      int // X-Forwarded-Forに値を足す信頼した中継の段数。ALBだけなら1、CloudFrontとALBなら2、中継なしなら0
 }
 
 // 例のファイル（.env.example、deploy/terraform の tfvars の例と README）に載せた鍵。
