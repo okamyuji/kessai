@@ -431,7 +431,7 @@ func (d *Deps) executeRefund(ctx context.Context, paymentID string, shown *int64
 	return d.applyRefundTx(ctx, paymentID, adminID, reason, amount, refundSeq, rf.ID)
 }
 
-// applyRefundTx 返金のDB反映。refunded_jpy加算・状態遷移・台帳記帳・監査ログを同一トランザクションで行う
+// applyRefundTx 返金のDB反映。台帳記帳・refunded_jpy加算・状態遷移・監査ログを同一トランザクションで行う
 func (d *Deps) applyRefundTx(ctx context.Context, paymentID, adminID, reason string, amount money.JPY, refundSeq int, stripeRefundID string) (*RefundResult, error) {
 	tx, err := d.Store.StartTx(ctx)
 	if err != nil {
