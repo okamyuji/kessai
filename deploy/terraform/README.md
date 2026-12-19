@@ -15,7 +15,7 @@
 
 `terraform.tfvars` に少なくとも以下を設定してください。`session_signing_key` は `openssl rand -hex 32` で生成します。`admin_initial_password` は、`admin_email` の管理者がDBにいないときにその管理者を作るのに使い、推測されにくい値（`openssl rand -base64 18` など）にします。どちらも例の値のままではアプリが起動しません。
 
-stateはローカルの`terraform.tfstate`に書かれ、変数の秘密の値とTerraformが作るオリジン検証用のヘッダの値が平文で入ります。このファイルはコミットせず、共有するときは暗号化したリモートbackendを使ってください。
+stateはローカルの`terraform.tfstate`に書かれ、変数の秘密の値と、Terraformが作るDBのパスワード（DATABASE_URLを含む）とオリジン検証用のヘッダの値が平文で入ります。このファイルはコミットせず、共有するときは暗号化したリモートbackendを使ってください。
 
 ```hcl
 stripe_secret_key      = "sk_test_xxxxx"

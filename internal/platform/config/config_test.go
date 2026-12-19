@@ -115,12 +115,22 @@ func TestLoad_SessionKeyLengthBoundary(t *testing.T) {
 	}
 }
 
+// 期限の設定は1以上だけを受け付け、0と負の数は不正値にする
 func TestLoad_NonPositiveInt(t *testing.T) {
-	setEnv(t, fullEnv)
-	t.Setenv("CHECKOUT_EXPIRY_MINUTES", "0")
-	_, err := config.Load()
-	if err == nil || !strings.Contains(err.Error(), "CHECKOUT_EXPIRY_MINUTES") {
-		t.Fatalf("CHECKOUT_EXPIRY_MINUTES非正数を検出すべき: err=%v", err)
+	for _, key := range []string{"CHECKOUT_EXPIRY_MINUTES", "AUTH_EXPIRY_DAYS"} {
+		for _, tc := range []struct {
+			raw     string
+			invalid bool
+		}{{"0", true}, {"-1", true}, {"1", false}} {
+			t.Run(key+"="+tc.raw, func(t *testing.T) {
+				setEnv(t, fullEnv)
+				t.Setenv(key, tc.raw)
+				_, err := config.Load()
+				if got := err != nil && strings.Contains(err.Error(), key); got != tc.invalid {
+					t.Fatalf("不正値の判定=%v want %v err=%v", got, tc.invalid, err)
+				}
+			})
+		}
 	}
 }
 
