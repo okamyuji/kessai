@@ -33,8 +33,6 @@ type CheckoutDeps struct {
 	WebhookHandler http.Handler
 	// AdminMux 管理画面用サブルータ（未指定なら/admin配下は404）
 	AdminMux http.Handler
-	// SSE イベントログ配信ハブ
-	SSE *SSEHub
 }
 
 // NewMux ルーターを構築します
@@ -52,10 +50,6 @@ func NewMux(deps CheckoutDeps, csrfKey []byte, secureCookie bool, staticDir stri
 	mux.HandleFunc("GET /complete/{payment_id}", completeHandler(deps))
 	// 静的ファイル配信
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.Dir(staticDir))))
-	// Webhook 受信（CSRF検証を回避したいのでミドルウェア外で別ハンドラを持つ）
-	if deps.SSE != nil {
-		mux.HandleFunc("GET /admin/events", deps.SSE.Handler)
-	}
 
 	// 管理画面（AdminMuxで /admin プレフィックスを引き受ける）
 	if deps.AdminMux != nil {

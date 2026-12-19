@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"io/fs"
 	"os"
 	"regexp"
 	"strings"
@@ -89,6 +90,28 @@ func TestLoad_ShortSessionKey(t *testing.T) {
 	}
 }
 
+func TestLoad_SessionKeyLengthBoundary(t *testing.T) {
+	cases := []struct {
+		name    string
+		length  int
+		wantErr bool
+	}{
+		{"31文字は拒否する", 31, true},
+		{"32文字は受け入れる", 32, false},
+		{"33文字は受け入れる", 33, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setEnv(t, fullEnv)
+			t.Setenv("SESSION_SIGNING_KEY", strings.Repeat("k", tc.length))
+			_, err := config.Load()
+			if tc.wantErr != (err != nil) {
+				t.Fatalf("長さ%d: wantErr=%v err=%v", tc.length, tc.wantErr, err)
+			}
+		})
+	}
+}
+
 func TestLoad_NonPositiveInt(t *testing.T) {
 	setEnv(t, fullEnv)
 	t.Setenv("CHECKOUT_EXPIRY_MINUTES", "0")
@@ -101,13 +124,14 @@ func TestLoad_NonPositiveInt(t *testing.T) {
 // 例のファイルに載っている署名鍵はリポジトリを読めば誰でも分かるので、そのまま使えば偽造されたセッションを通してしまう
 func TestLoad_RejectsPublishedExampleSessionKeys(t *testing.T) {
 	examples := map[string]*regexp.Regexp{
-		"../../../.env.example":                              regexp.MustCompile(`(?m)^SESSION_SIGNING_KEY=(\S+)$`),
-		"../../../deploy/terraform/terraform.tfvars.example": regexp.MustCompile(`(?m)^session_signing_key\s*=\s*"([^"]+)"`),
-		"../../../deploy/terraform/README.md":                regexp.MustCompile(`(?m)^session_signing_key\s*=\s*"([^"]+)"`),
+		".env.example": regexp.MustCompile(`(?m)^SESSION_SIGNING_KEY=(\S+)$`),
+		"deploy/terraform/terraform.tfvars.example": regexp.MustCompile(`(?m)^session_signing_key\s*=\s*"([^"]+)"`),
+		"deploy/terraform/README.md":                regexp.MustCompile(`(?m)^session_signing_key\s*=\s*"([^"]+)"`),
 	}
+	repoRoot := os.DirFS("../../..")
 	for path, re := range examples {
 		t.Run(path, func(t *testing.T) {
-			b, err := os.ReadFile(path)
+			b, err := fs.ReadFile(repoRoot, path)
 			if err != nil {
 				t.Fatalf("read %s: %v", path, err)
 			}

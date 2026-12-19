@@ -15,10 +15,10 @@ templ Layout(title string, publishableKey string) {
 			<link rel="stylesheet" href="/static/tailwind.css"/>
 			// htmxは自ドメインから配信（改ざんリスクは自インフラで管理）。将来CDN化する場合はintegrity/crossorigin必須。
 			<script src="/static/htmx.min.js" defer></script>
-			// Stripe.js（js.stripe.com/v3/）はStripe公式が「バージョン固定禁止・SRI付与禁止」を明記している。
-			// 理由: Stripe側でセキュリティ対応のため即時に配布物を更新する必要があるため。
-			// 出典: https://docs.stripe.com/js/including （v3で読み込むこと・integrity禁止）
-			// PCI DSS SAQ A要件はCSP(script-src)でjs.stripe.comのみ許可することで満たす（middleware.go）
+			// Stripe.jsはStripeの指示どおりjs.stripe.comから直接読み込み、バンドルや自前ホストをしない（https://docs.stripe.com/js/including）。
+			// 同じURLのまま修正が配信され続けるので、内容のハッシュを固定するintegrityは付けない。
+			// v3は推奨から外れたがサポート継続と明記されている（https://docs.stripe.com/sdks/stripejs-versioning）。
+			// CSPはスクリプトを自ドメイン（'self'）とStripeの配信元だけに許し、それ以外を止める（middleware.go）。SAQ A r1のスクリプト攻撃対策の一部にあたる。
 			<script src="https://js.stripe.com/v3/" defer></script>
 			<meta name="stripe-publishable-key" content={ publishableKey }/>
 		</head>

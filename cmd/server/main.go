@@ -95,18 +95,12 @@ func main() {
 		IPLimiter:    admin.NewRateLimiter(15*time.Minute, 20),
 		SessionTTL:   12 * time.Hour, SecureCookie: os.Getenv("KESSAI_INSECURE_COOKIE") == "",
 	}
-	adminMux := http.NewServeMux()
-	adminMux.HandleFunc("GET /login", adminDeps.LoginForm)
-	adminMux.HandleFunc("POST /login", adminDeps.Login)
-	adminMux.HandleFunc("POST /logout", adminDeps.Logout)
-	adminMux.Handle("GET /", adminDeps.RequireAuth(http.HandlerFunc(adminDeps.Dashboard)))
-	adminMux.Handle("POST /payments/{payment_id}/refund", adminDeps.RequireAuth(http.HandlerFunc(adminDeps.Refund)))
-	adminMux.Handle("POST /payments/{payment_id}/capture", adminDeps.RequireAuth(http.HandlerFunc(adminDeps.Capture)))
+	adminMux := newAdminMux(adminDeps, sseHub.Handler)
 
 	deps := httpx.CheckoutDeps{
 		Logger: lg, Queries: q, UseCase: uc, IDGen: idgen.NewDefault(),
 		PubKey: cfg.StripePublishableKey, StripeMock: cfg.StripeMockURL != "", Tokusho: tokusho,
-		WebhookHandler: webhookRecv, AdminMux: adminMux, SSE: sseHub,
+		WebhookHandler: webhookRecv, AdminMux: adminMux,
 	}
 	secure := os.Getenv("KESSAI_INSECURE_COOKIE") == ""
 	handler := httpx.NewMux(deps, []byte(cfg.SessionSigningKey), secure, "web/static")
@@ -116,7 +110,7 @@ func main() {
 	relay := outbox.New(pool, q, func(ctx context.Context, tx pgx.Tx, evt sqlc.FetchPendingOutboxRow) error {
 		err := obxHandler.Handle(ctx, tx, evt)
 		if err == nil {
-			// 状態更新完了をSSEへ通知（購読者は管理画面のイベントログ）
+			// 状態更新完了をSSEへ通知（購読者は /admin/events に接続したログイン済みの管理者）
 			payload, _ := json.Marshal(map[string]any{"type": evt.EventType, "id": evt.ID})
 			sseHub.Publish("outbox.processed", string(payload))
 		}
@@ -209,6 +203,19 @@ func runMigrations(dsn string, lg interface {
 
 // migrateDSN pgx形式 postgres://... はそのままgolang-migrateのpostgresドライバでも動きます
 func migrateDSN(dsn string) string { return dsn }
+
+// newAdminMux /admin 配下のルートを返します。ログイン画面以外はすべて RequireAuth を通します。
+func newAdminMux(d *admin.Deps, events http.HandlerFunc) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /login", d.LoginForm)
+	mux.HandleFunc("POST /login", d.Login)
+	mux.HandleFunc("POST /logout", d.Logout)
+	mux.Handle("GET /", d.RequireAuth(http.HandlerFunc(d.Dashboard)))
+	mux.Handle("GET /events", d.RequireAuth(events))
+	mux.Handle("POST /payments/{payment_id}/refund", d.RequireAuth(http.HandlerFunc(d.Refund)))
+	mux.Handle("POST /payments/{payment_id}/capture", d.RequireAuth(http.HandlerFunc(d.Capture)))
+	return mux
+}
 
 func newStripeClient(cfg config.Config, br *breaker.Breaker) stripeclient.Client {
 	if cfg.StripeMockURL == "" {

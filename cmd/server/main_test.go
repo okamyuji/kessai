@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/okamyuji/kessai/internal/admin"
 	"github.com/okamyuji/kessai/internal/payment/stripeclient"
 	"github.com/okamyuji/kessai/internal/platform/breaker"
 	"github.com/okamyuji/kessai/internal/platform/config"
@@ -39,5 +40,28 @@ func TestNewStripeClientUsesConfiguredMockURL(t *testing.T) {
 	}
 	if intent.ID != "pi_mock" || intent.ClientSecret != "pi_mock_secret" {
 		t.Fatalf("intent = %+v", intent)
+	}
+}
+
+func TestNewAdminMuxRequiresLoginForProtectedRoutes(t *testing.T) {
+	eventsCalled := false
+	mux := newAdminMux(&admin.Deps{}, func(http.ResponseWriter, *http.Request) { eventsCalled = true })
+	routes := []struct{ method, path string }{
+		{http.MethodGet, "/"},
+		{http.MethodGet, "/events"},
+		{http.MethodPost, "/payments/p1/refund"},
+		{http.MethodPost, "/payments/p1/capture"},
+	}
+	for _, rt := range routes {
+		t.Run(rt.method+" "+rt.path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(rt.method, rt.path, nil))
+			if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/admin/login" {
+				t.Fatalf("未ログインはログイン画面へ送るべき: code=%d location=%q", rec.Code, rec.Header().Get("Location"))
+			}
+		})
+	}
+	if eventsCalled {
+		t.Fatal("未ログインでイベント配信を始めてはいけない")
 	}
 }

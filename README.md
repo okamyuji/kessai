@@ -124,7 +124,7 @@ stripe-mockで確認できるのは、サーバ側でPaymentIntentを作成し�
 testcontainers-goがPostgreSQLコンテナを1つ起動してテスト間で共有します。Docker（macOSではColima推奨）が必要です。
 
 ```bash
-make test        # ユニット+リポジトリ層+HTTP層 全19パッケージ
+make test        # ユニット+リポジトリ層+HTTP層
 make crap        # CRAP<15チェック（内部パッケージ全関数）
 make lint        # doclint/gofmt/vet/golangci-lint/staticcheck/govulncheck/build
 ```
@@ -140,7 +140,7 @@ KESSAI_BASE_URL=http://127.0.0.1:8080 pnpm test
 
 | ターゲット | 内容 |
 |---|---|
-| `make up` | Docker Compose起動（`postgres:18.4-alpine` + `stripe-mock`） |
+| `make up` | Docker Compose起動（`postgres:18.7-alpine` + `stripe-mock`） |
 | `make down` | Docker Compose停止 |
 | `make migrate` | `db/migrations` を golang-migrate で適用 |
 | `make rollback` | 直近1ステップのdown |

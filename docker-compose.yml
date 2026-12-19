@@ -12,7 +12,7 @@ services:
       retries: 10
 
   db:
-    image: postgres:18.4-alpine
+    image: postgres:18.7-alpine
     environment:
       POSTGRES_DB: kessai
       POSTGRES_USER: kessai
