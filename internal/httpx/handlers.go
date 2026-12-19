@@ -37,6 +37,8 @@ type CheckoutDeps struct {
 	AdminMux http.Handler
 	// PSPLimiter Stripeを呼ぶ公開ルートを送信元IPごとに制限する（未指定なら制限しない）
 	PSPLimiter interface{ Allow(key string) bool }
+	// ProxyHops X-Forwarded-Forに値を足す信頼した中継の段数（httpxproto.ClientIP）
+	ProxyHops int
 }
 
 // NewMux ルーターを構築します
@@ -259,7 +261,7 @@ func limitPSP(deps CheckoutDeps, next http.HandlerFunc) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !deps.PSPLimiter.Allow(httpxproto.ClientIP(r)) {
+		if !deps.PSPLimiter.Allow(httpxproto.ClientIP(r, deps.ProxyHops)) {
 			WriteProblem(w, deps.Logger, problem.RateLimited("リクエストが多すぎる。時間を置いて再試行する"))
 			return
 		}

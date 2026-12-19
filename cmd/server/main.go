@@ -92,6 +92,7 @@ func main() {
 		IDs: idgen.NewDefault(), Stripe: sc, UseCase: uc, Store: store,
 		LoginLimiter: newLoginLimiter(),
 		IPLimiter:    newLoginIPLimiter(),
+		ProxyHops:    cfg.TrustedProxyHops,
 		Breaker:      br,
 		SessionTTL:   12 * time.Hour,
 	}
@@ -101,6 +102,7 @@ func main() {
 		Logger: lg, Queries: q, UseCase: uc, Stripe: sc, IDGen: idgen.NewDefault(),
 		PubKey: cfg.StripePublishableKey, StripeMock: cfg.StripeMockURL != "", Tokusho: tokusho,
 		WebhookHandler: webhookRecv, AdminMux: adminMux,
+		ProxyHops: cfg.TrustedProxyHops,
 	}
 	handler := newPublicHandler(deps, []byte(cfg.SessionSigningKey))
 

@@ -43,6 +43,9 @@ func TestLoad_HappyPath(t *testing.T) {
 	if cfg.AuthExpiryDays != 21 {
 		t.Fatalf("既定AuthExpiryDays=21: got %d", cfg.AuthExpiryDays)
 	}
+	if cfg.TrustedProxyHops != 1 {
+		t.Fatalf("既定TrustedProxyHops=1: got %d", cfg.TrustedProxyHops)
+	}
 	if cfg.StripeMockURL != "http://127.0.0.1:12111" {
 		t.Fatalf("STRIPE_MOCK_URLを保持する: got %q", cfg.StripeMockURL)
 	}
@@ -118,6 +121,15 @@ func TestLoad_NonPositiveInt(t *testing.T) {
 	_, err := config.Load()
 	if err == nil || !strings.Contains(err.Error(), "CHECKOUT_EXPIRY_MINUTES") {
 		t.Fatalf("CHECKOUT_EXPIRY_MINUTES非正数を検出すべき: err=%v", err)
+	}
+}
+
+func TestLoad_TrustedProxyHops(t *testing.T) {
+	setEnv(t, fullEnv)
+	t.Setenv("TRUSTED_PROXY_HOPS", "2")
+	cfg, err := config.Load()
+	if err != nil || cfg.TrustedProxyHops != 2 {
+		t.Fatalf("TRUSTED_PROXY_HOPS=2を読む: hops=%d err=%v", cfg.TrustedProxyHops, err)
 	}
 }
 

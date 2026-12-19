@@ -636,3 +636,20 @@ func TestPSPRoutes_RateLimitedByClientIP(t *testing.T) {
 		t.Fatalf("鍵=%v", lim.keys)
 	}
 }
+
+// TestPSPRoutes_RateLimitKeyHonorsProxyHops 中継が2段（CloudFrontとALB）なら、X-Forwarded-Forの末尾から2番目を鍵にすることを検証する
+func TestPSPRoutes_RateLimitKeyHonorsProxyHops(t *testing.T) {
+	pool := requirePG(t)
+	lim := &allowN{n: 0}
+	srv, _ := newServer(t, pool, func(d *httpx.CheckoutDeps) { d.PSPLimiter = lim; d.ProxyHops = 2 })
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/pay/01MA63EYE728WFP2EM6GJ7SKP3", nil)
+	req.Header.Set("X-Forwarded-For", "203.0.113.99, 198.51.100.7, 130.176.0.1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests || strings.Join(lim.keys, ",") != "198.51.100.7" {
+		t.Fatalf("status=%d 鍵=%v", resp.StatusCode, lim.keys)
+	}
+}

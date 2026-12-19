@@ -908,3 +908,29 @@ func TestRefund_rejects_when_refunded_total_changed_since_page_load(t *testing.T
 		t.Fatalf("Stripeへ送った: %v", stripe.seqs)
 	}
 }
+
+// 中継が2段（CloudFrontとALB）なら、末尾（CloudFrontのIP）が同じでも末尾から2番目の利用者ごとに数える
+func TestLogin_IPRateLimit_HonorsProxyHops(t *testing.T) {
+	pool := requirePG(t)
+	q := sqlc.New(pool)
+	deps := &admin.Deps{
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Queries: q, Sessions: admin.NewPGSessionStore(q, idgen.NewDefault()),
+		IDs:          idgen.NewDefault(),
+		LoginLimiter: admin.NewRateLimiter(time.Minute, 100),
+		IPLimiter:    admin.NewRateLimiter(time.Minute, 1),
+		ProxyHops:    2,
+		SessionTTL:   time.Hour,
+	}
+	login := func(i int, clientIP string) int {
+		r := newPOST(t, "/admin/login", fmt.Sprintf("email=hop%d@example.com&password=x", i))
+		r.Header.Set("X-Forwarded-For", clientIP+", 130.176.0.1")
+		return recordAndCall(deps.Login, r).Code
+	}
+	if code := login(0, "198.51.100.7"); code == http.StatusTooManyRequests {
+		t.Fatalf("1回目で429になった")
+	}
+	if code := login(1, "198.51.100.8"); code == http.StatusTooManyRequests {
+		t.Fatalf("同じCloudFrontを通る別の利用者まで429になった")
+	}
+}

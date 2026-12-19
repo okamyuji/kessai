@@ -39,6 +39,7 @@ type Deps struct {
 	Store        payment.Store
 	LoginLimiter *RateLimiter // アカウント単位
 	IPLimiter    *RateLimiter // IP単位
+	ProxyHops    int          // X-Forwarded-Forに値を足す信頼した中継の段数（httpxproto.ClientIP）
 	SessionTTL   time.Duration
 	// Breaker 管理画面のヘッダに出すStripe呼び出しのブレーカー状態
 	Breaker interface{ State() breaker.State }
@@ -156,7 +157,7 @@ func parseLoginForm(r *http.Request) (string, string, *problem.Problem) {
 }
 
 func (d *Deps) applyLoginRateLimit(_ http.ResponseWriter, r *http.Request, email string) *problem.Problem {
-	if !d.IPLimiter.Allow(httpxproto.ClientIP(r)) || !d.LoginLimiter.Allow(email) {
+	if !d.IPLimiter.Allow(httpxproto.ClientIP(r, d.ProxyHops)) || !d.LoginLimiter.Allow(email) {
 		return problem.RateLimited("試行回数が上限を超えた。時間を置いて再試行する")
 	}
 	return nil
