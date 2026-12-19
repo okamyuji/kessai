@@ -226,7 +226,7 @@ func isHTMX(r *http.Request) bool {
 }
 
 // Refund POST /admin/payments/{payment_id}/refund
-// フォーム: amount_jpy=N, reason=<任意>
+// フォーム: amount_jpy=N, refunded_jpy=<画面を開いた時点の返金累計>, reason=<任意>
 func (d *Deps) Refund(w http.ResponseWriter, r *http.Request) {
 	paymentID := r.PathValue("payment_id")
 	if err := r.ParseForm(); err != nil {
@@ -237,6 +237,16 @@ func (d *Deps) Refund(w http.ResponseWriter, r *http.Request) {
 	amount64, err := strconv.ParseInt(amountRaw, 10, 64)
 	if err != nil || amount64 <= 0 {
 		problem.Validation("amount_jpyは正の整数").Write(w, d.Logger)
+		return
+	}
+	shown, err := strconv.ParseInt(r.PostForm.Get("refunded_jpy"), 10, 64)
+	if err != nil {
+		problem.Validation("refunded_jpyは整数").Write(w, d.Logger)
+		return
+	}
+	// 応答を受け取れずに送り直した返金が、次の連番で二重に確定しないよう、画面を開いた時点の累計と比べる
+	if err := d.checkRefundedUnchanged(r.Context(), paymentID, shown); err != nil {
+		d.translateRefundError(w, err)
 		return
 	}
 	amt, _ := money.New(amount64)
@@ -369,6 +379,23 @@ type RefundResult struct {
 
 // ErrExceedsAmount 返金累計が取引金額を超過
 var ErrExceedsAmount = errors.New("admin: refund超過")
+
+// ErrRefundedChanged 画面を開いた後に返金累計が変わった
+var ErrRefundedChanged = errors.New("admin: 画面表示後に返金累計が変わった")
+
+func (d *Deps) checkRefundedUnchanged(ctx context.Context, paymentID string, shown int64) error {
+	pay, err := d.Queries.GetPayment(ctx, paymentID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrPaymentNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if pay.RefundedJpy != shown {
+		return ErrRefundedChanged
+	}
+	return nil
+}
 
 // ErrPaymentNotFound 決済見つからず
 var ErrPaymentNotFound = errors.New("admin: payment not found")
@@ -518,6 +545,8 @@ func (d *Deps) translateRefundError(w http.ResponseWriter, err error) {
 		problem.Validation("決済が見つからない").Write(w, d.Logger)
 	case errors.Is(err, ErrExceedsAmount):
 		problem.RefundExceedsAmount("返金額が残額を超える").Write(w, d.Logger)
+	case errors.Is(err, ErrRefundedChanged):
+		problem.InvalidTransition("画面を開いた後に返金累計が変わりました。画面を開き直してから操作し直してください").Write(w, d.Logger)
 	case errors.Is(err, ErrNotCapturable):
 		problem.InvalidTransition("この状態の決済はキャプチャできない").Write(w, d.Logger)
 	case errors.Is(err, statemachine.ErrInvalidTransition):

@@ -26,11 +26,11 @@ test.describe("admin console", () => {
   // ログインはアカウントごとに15分で5回までなので、1回だけログインしてページを使い回す
   let page: Page;
   test.beforeAll(async ({ browser }) => {
-    page = await browser.newPage();
+    page = await (await browser.newContext()).newPage();
     await login(page);
   });
   test.afterAll(async () => {
-    await page.close();
+    await page.context().close();
   });
 
   test("一覧を状態で絞り込み、詳細から確認ダイアログを経て返金できる", async () => {
@@ -141,6 +141,24 @@ test.describe("admin console", () => {
   });
 
   // セッションを消すので最後に置く
+  test("画面を開いた後に別の画面で返金されたら、送り直しても二重に返金しない", async () => {
+    await page.goto(`/admin/payments/${capturedID}`);
+    const other = await page.context().newPage();
+    await other.goto(`/admin/payments/${capturedID}`);
+    await other.getByLabel("返金額（円）").fill("100");
+    await other.getByRole("button", { name: "返金する" }).click();
+    await other.locator("#refund-dialog").getByRole("button", { name: "実行する" }).click();
+    await expect(other.locator("dd", { hasText: "400円" })).toBeVisible();
+    await other.close();
+
+    await page.getByLabel("返金額（円）").fill("100");
+    await page.getByRole("button", { name: "返金する" }).click();
+    await page.locator("#refund-dialog").getByRole("button", { name: "実行する" }).click();
+    await expect(page.getByRole("alert")).toContainText("画面を開き直して");
+    await page.reload();
+    await expect(page.locator("dd", { hasText: "400円" })).toBeVisible();
+  });
+
   test("セッションが切れた後の操作は、ログイン画面へ移す", async () => {
     await page.goto(`/admin/payments/${capturedID}`);
     await page.context().clearCookies({ name: "kessai_admin_sid" });

@@ -578,21 +578,21 @@ func TestAdminHTTP_ErrorTranslation(t *testing.T) {
 		t.Fatalf("capture invalid state status=%d want 409", rr.Code)
 	}
 	// 存在しない決済への返金 → 400
-	r2 := newPOST(t, "/admin/payments/nonexistent/refund", "amount_jpy=100")
+	r2 := newPOST(t, "/admin/payments/nonexistent/refund", "amount_jpy=100&refunded_jpy=0")
 	r2.SetPathValue("payment_id", "nonexistent")
 	if rr := recordAndCall(deps.Refund, r2); rr.Code != 400 {
 		t.Fatalf("not found status=%d want 400", rr.Code)
 	}
 	// PSP停止 → 503
 	stripe.err = stripeclient.ErrPSPUnavailable
-	r3 := newPOST(t, "/admin/payments/"+paymentID+"/refund", "amount_jpy=100")
+	r3 := newPOST(t, "/admin/payments/"+paymentID+"/refund", "amount_jpy=100&refunded_jpy=0")
 	r3.SetPathValue("payment_id", paymentID)
 	if rr := recordAndCall(deps.Refund, r3); rr.Code != 503 {
 		t.Fatalf("psp unavailable status=%d want 503", rr.Code)
 	}
 	// その他のエラー → 500
 	stripe.err = errors.New("unexpected")
-	r4 := newPOST(t, "/admin/payments/"+paymentID+"/refund", "amount_jpy=100")
+	r4 := newPOST(t, "/admin/payments/"+paymentID+"/refund", "amount_jpy=100&refunded_jpy=0")
 	r4.SetPathValue("payment_id", paymentID)
 	if rr := recordAndCall(deps.Refund, r4); rr.Code != 500 {
 		t.Fatalf("internal status=%d want 500", rr.Code)
@@ -627,7 +627,7 @@ func TestRefund_HTTP_ExceedsAmount(t *testing.T) {
 	ctx := context.Background()
 	paymentID, deps, _, _ := setupCapturedPayment(t, ctx, pool)
 
-	form := "amount_jpy=9999&reason=over"
+	form := "amount_jpy=9999&refunded_jpy=0&reason=over"
 	r := newPOST(t, "/admin/payments/"+paymentID+"/refund", form)
 	r.SetPathValue("payment_id", paymentID)
 	// UserIDFromContextで空文字が返ってもOK（監査ログのactorが空になるだけ）
@@ -878,5 +878,33 @@ func TestLogin_IPRateLimit_KeysOnProxyAppendedIP(t *testing.T) {
 	}
 	if code := login(4, "198.51.100.8"); code == http.StatusTooManyRequests {
 		t.Fatalf("別の送信元まで429になった")
+	}
+}
+
+// 画面を開いた後に返金累計が変わっていたら、Stripeへ送らずに409で画面を開き直すよう求める
+func TestRefund_rejects_when_refunded_total_changed_since_page_load(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	paymentID, deps, _, stripe := setupCapturedPayment(t, ctx, pool)
+	for _, tc := range []struct {
+		body string
+		want int
+	}{
+		{"amount_jpy=100&refunded_jpy=1", http.StatusConflict},
+		{"amount_jpy=100", http.StatusBadRequest},
+		{"amount_jpy=100&refunded_jpy=x", http.StatusBadRequest},
+	} {
+		r := newPOST(t, "/admin/payments/"+paymentID+"/refund", tc.body)
+		r.SetPathValue("payment_id", paymentID)
+		rr := recordAndCall(deps.Refund, r)
+		if rr.Code != tc.want {
+			t.Errorf("%s: status=%d want %d", tc.body, rr.Code, tc.want)
+		}
+		if tc.want == http.StatusConflict && !strings.Contains(rr.Body.String(), "画面を開き直して") {
+			t.Errorf("body=%s", rr.Body.String())
+		}
+	}
+	if len(stripe.seqs) != 0 {
+		t.Fatalf("Stripeへ送った: %v", stripe.seqs)
 	}
 }

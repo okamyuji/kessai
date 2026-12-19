@@ -37,6 +37,7 @@ templ PaymentDetailPage(br breaker.State, csrfToken string, d PaymentDetail) {
 			if d.refundable() {
 				<form id="refund-form" hx-post={ "/admin/payments/" + d.Payment.ID + "/refund" } hx-swap="none" hx-disabled-elt="find button[type=submit]" class="flex items-end gap-4 mt-3">
 					@CSRFInput(csrfToken)
+					<input type="hidden" name="refunded_jpy" value={ itoa(d.Payment.RefundedJpy) }/>
 					<label class="block">
 						返金額（円）
 						<input name="amount_jpy" type="number" min="1" max={ itoa(d.remaining()) } required class="mt-1 block rounded border border-slate-300 px-3 py-2"/>
