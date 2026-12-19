@@ -52,9 +52,15 @@ curl -w "\ntime=%{time_total}s\n" $(terraform output -raw app_url)/healthz
 
 # 6. StripeのWebhookの送信先を登録する
 echo "$(terraform output -raw app_url)/webhooks/stripe"
+
+# 7. 登録した送信先の署名シークレット（whsec_...）を terraform.tfvars の stripe_webhook_secret に書き、反映する
+terraform apply
+aws ecs update-service --cluster $(terraform output -raw cluster_name) --service kessai-dev --force-new-deployment
 ```
 
-管理画面は `$(terraform output -raw app_url)/admin/login` から、`admin_email` と `admin_initial_password` でログインします。セッションのCookieにはSecureが付くので、HTTPSのCloudFrontを通す必要があります。ALBのURLへ直接つないでも、セキュリティグループが受け付けないので応答はありません。
+署名シークレットはStripeが送信先ごとに発行するので、送信先を登録するまで分かりません。applyの後に再デプロイが要るのは、タスクが起動時にSecrets Managerから値を読み、再デプロイしないと古い値で署名を検証してWebhookを拒否するためです。
+
+管理画面は `$(terraform output -raw app_url)/admin/login` からログインします。`admin_email` の管理者がDBにいなかった場合は、起動時にその管理者が作られるので `admin_initial_password` でログインします。すでにいた場合はパスワードを更新しないので、それまでのパスワードを使ってください。セッションのCookieにはSecureが付くので、HTTPSのCloudFrontを通す必要があります。ALBのURLへ直接つないでも、セキュリティグループが受け付けないので応答はありません。
 
 アプリはX-Forwarded-Forの末尾から2番目（CloudFrontが足した利用者のIPアドレス）を回数制限の鍵にします（タスク定義の `TRUSTED_PROXY_HOPS=2`）。
 
