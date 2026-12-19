@@ -191,7 +191,7 @@ func (c *realClient) Refund(ctx context.Context, req RefundRequest) (*Refund, er
 	}, nil
 }
 
-// withoutIntents Stripeのエラーから、client_secretを含むPaymentIntentとSetupIntent、購入者の情報を含むPaymentMethodを外した写しを返します。
+// withoutIntents Stripeのエラーから、client_secretを含むPaymentIntentとSetupIntent、購入者の情報を含むPaymentMethodとSourceを外した写しを返します。
 // stripe.ErrorのError()は構造体全体をJSONで書き出すので、そのまま包むとログにclient_secretが出ます。
 func withoutIntents(err error) error {
 	var se *stripe.Error
@@ -199,7 +199,7 @@ func withoutIntents(err error) error {
 		return err
 	}
 	cp := *se
-	cp.PaymentIntent, cp.SetupIntent, cp.PaymentMethod = nil, nil, nil
+	cp.PaymentIntent, cp.SetupIntent, cp.PaymentMethod, cp.Source = nil, nil, nil, nil
 	return &cp
 }
 

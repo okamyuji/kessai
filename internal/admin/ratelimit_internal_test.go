@@ -5,6 +5,12 @@ import (
 	"time"
 )
 
+func TestRateLimiter_Limits_returns_constructor_values(t *testing.T) {
+	if w, n := NewRateLimiter(time.Minute, 30).Limits(); w != time.Minute || n != 30 {
+		t.Fatalf("%v %d", w, n)
+	}
+}
+
 func TestRateLimiter_does_not_record_rejected_attempts(t *testing.T) {
 	t0 := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
 	now := t0

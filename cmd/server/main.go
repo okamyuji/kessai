@@ -208,17 +208,14 @@ func newAdminMux(d *admin.Deps, events http.HandlerFunc) *http.ServeMux {
 	return mux
 }
 
-// 公開ルートの上限は基本設計書のとおり送信元IPごとに1分30回
-const (
-	pspLimitWindow    = time.Minute
-	pspLimitPerWindow = 30
-)
-
 // newPublicHandler Stripeを呼ぶ公開ルートに送信元IPごとの回数制限を付けて、公開側のルーターを組み立てます
 func newPublicHandler(deps httpx.CheckoutDeps, csrfKey []byte) http.Handler {
-	deps.PSPLimiter = admin.NewRateLimiter(pspLimitWindow, pspLimitPerWindow)
+	deps.PSPLimiter = newPSPLimiter()
 	return httpx.NewMux(deps, csrfKey, "web/static")
 }
+
+// newPSPLimiter 公開ルートの上限は基本設計書のとおり送信元IPごとに1分30回
+func newPSPLimiter() *admin.RateLimiter { return admin.NewRateLimiter(time.Minute, 30) }
 
 func newStripeClient(cfg config.Config, br *breaker.Breaker) stripeclient.Client {
 	if cfg.StripeMockURL == "" {

@@ -20,6 +20,9 @@ func NewRateLimiter(window time.Duration, limit int) *RateLimiter {
 	return &RateLimiter{window: window, limit: limit, events: map[string][]time.Time{}, now: time.Now}
 }
 
+// Limits 構築時に指定したwindowとlimitを返します
+func (l *RateLimiter) Limits() (time.Duration, int) { return l.window, l.limit }
+
 // Allow windowの中の試行がlimit未満ならkey（メール or IP）の試行として記録して許します。
 // 拒んだ試行は記録しないので、連打されても記録はkeyごとにlimit件までにとどまります。
 func (l *RateLimiter) Allow(key string) bool {

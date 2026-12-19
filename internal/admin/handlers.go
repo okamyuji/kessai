@@ -317,7 +317,7 @@ func (d *Deps) ExecuteCapture(ctx context.Context, paymentID, adminID string) (*
 		return nil, err
 	}
 	// Stripeへ送った後にブラウザが切れても、Stripeの応答を受けてDBへ記録し終えるまで続ける。
-	// 待ち時間の上限はstripe-goに任せる（1回80秒のHTTPタイムアウトで、通信の失敗は既定で2回まで再試行する）
+	// 待ち時間の上限はstripe-goに任せる（1回80秒のHTTPタイムアウトで、通信の失敗や5xxなどを既定で2回まで再試行する）
 	ctx = context.WithoutCancel(ctx)
 	intent, err := d.Stripe.CapturePaymentIntent(ctx, stripeclient.CaptureRequest{
 		IdempotencyMaster: paymentID,
@@ -395,7 +395,7 @@ func (d *Deps) ExecuteRefund(ctx context.Context, paymentID string, amount money
 		return nil, err
 	}
 	// Stripeへ送った後にブラウザが切れても、Stripeの応答を受けてDBへ記録し終えるまで続ける。
-	// 待ち時間の上限はstripe-goに任せる（1回80秒のHTTPタイムアウトで、通信の失敗は既定で2回まで再試行する）
+	// 待ち時間の上限はstripe-goに任せる（1回80秒のHTTPタイムアウトで、通信の失敗や5xxなどを既定で2回まで再試行する）
 	ctx = context.WithoutCancel(ctx)
 	rf, err := d.Stripe.Refund(ctx, stripeclient.RefundRequest{
 		IdempotencyMaster: paymentID,

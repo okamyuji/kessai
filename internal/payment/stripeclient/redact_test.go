@@ -24,7 +24,8 @@ func TestPSPErrors_do_not_carry_client_secrets(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"bad",` +
 			`"payment_intent":{"id":"pi_1","client_secret":"not-a-real-secret"},` +
 			`"setup_intent":{"id":"seti_1","client_secret":"not-a-real-secret"},` +
-			`"payment_method":{"id":"pm_1","billing_details":{"email":"buyer@example.com"}}}}`))
+			`"payment_method":{"id":"pm_1","billing_details":{"email":"buyer@example.com"}},` +
+			`"source":{"id":"card_1","object":"card","name":"buyer@example.com"}}}`))
 	}))
 	t.Cleanup(srv.Close)
 	backends := &stripe.Backends{

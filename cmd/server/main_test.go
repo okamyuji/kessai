@@ -133,8 +133,8 @@ func TestRunMigrations_ReturnsErrorWhenNoCandidateExists(t *testing.T) {
 }
 
 func TestNewPublicHandler_limits_pay_route_per_client_ip(t *testing.T) {
-	if pspLimitWindow != time.Minute || pspLimitPerWindow != 30 {
-		t.Fatalf("上限は1分30回: %v %d", pspLimitWindow, pspLimitPerWindow)
+	if w, n := newPSPLimiter().Limits(); w != time.Minute || n != 30 {
+		t.Fatalf("上限は1分30回: %v %d", w, n)
 	}
 	// 接続できないDBでも制限の判定はDBより前なので、31回目だけが429になる
 	pool, err := pgxpool.New(context.Background(), "postgres://kessai@127.0.0.1:1/kessai?connect_timeout=1")
