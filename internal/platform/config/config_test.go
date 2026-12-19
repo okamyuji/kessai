@@ -124,12 +124,31 @@ func TestLoad_NonPositiveInt(t *testing.T) {
 	}
 }
 
+// 中継の段数は0（中継なし）を受け付け、負の数は不正値にする
 func TestLoad_TrustedProxyHops(t *testing.T) {
-	setEnv(t, fullEnv)
-	t.Setenv("TRUSTED_PROXY_HOPS", "2")
-	cfg, err := config.Load()
-	if err != nil || cfg.TrustedProxyHops != 2 {
-		t.Fatalf("TRUSTED_PROXY_HOPS=2を読む: hops=%d err=%v", cfg.TrustedProxyHops, err)
+	for _, tc := range []struct {
+		raw     string
+		want    int
+		invalid bool
+	}{
+		{"2", 2, false},
+		{"0", 0, false},
+		{"-1", 0, true},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			setEnv(t, fullEnv)
+			t.Setenv("TRUSTED_PROXY_HOPS", tc.raw)
+			cfg, err := config.Load()
+			if tc.invalid {
+				if err == nil || !strings.Contains(err.Error(), "TRUSTED_PROXY_HOPS") {
+					t.Fatalf("不正値を検出すべき: err=%v", err)
+				}
+				return
+			}
+			if err != nil || cfg.TrustedProxyHops != tc.want {
+				t.Fatalf("hops=%d err=%v want %d", cfg.TrustedProxyHops, err, tc.want)
+			}
+		})
 	}
 }
 

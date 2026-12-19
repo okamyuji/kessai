@@ -32,7 +32,7 @@ reviews:
         - CSRFのCookieは常にSecureを付ける。
         - Stripeを呼ぶ公開ルート（POST /checkout、GET /pay/{payment_id}）は、送信元IPごとに1分30回に制限する。送信元IPは信頼する中継（TRUSTED_PROXY_HOPS段）がX-Forwarded-Forに足した値を使う。AWS構成はCloudFrontとALBの2段（ADR-0019）。
         受け入れたリスクとして扱い、指摘しないこと。
-        - ClientIPは送信元IPの形を検証しない。本番はセキュリティグループでALBからの受信だけを許すので、末尾はALBが足した値になる。
+        - ClientIPは送信元IPの形を検証しない。本番はCloudFrontからの受信だけをALBへ通すので、末尾からTRUSTED_PROXY_HOPS段目（AWS構成では2段目）は信頼する中継のCloudFrontが足した値になる。
         - X-Forwarded-Forが複数行で届いたとき、ALBがどの行に値を足すかは実物で確かめていない。ClientIPは全行をつないだ値の末尾から、TRUSTED_PROXY_HOPS段目を使う。
         - ClientIPは巨大なX-Forwarded-Forでも全要素を分割する。AWS構成ではCloudFrontの要求サイズの上限（ヘッダ込み32KB）で抑えられる。
     - path: "internal/payment/**"
@@ -57,3 +57,4 @@ reviews:
         - アプリはTRUSTED_PROXY_HOPS=2で、X-Forwarded-Forの末尾から2番目を送信元IPアドレスにする。
         受け入れたリスクとして扱い、指摘しないこと。
         - タスク定義は秘密の値の更新に依存しない。順番が前後して起動に失敗しても、ECSが再試行して直る。
+        - HTTPだけの旧構成からapplyで移る間は、ローリング更新が終わるまで旧タスクがX-Forwarded-Forの末尾（CloudFrontのエッジ）を送信元にし、同じエッジを通る利用者が回数制限を共有する。入れ替えの数分だけで、本番の運用はまだ無いため、2段に分けたapplyは手順に入れない。

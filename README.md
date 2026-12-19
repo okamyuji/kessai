@@ -165,7 +165,7 @@ cd test/e2e && pnpm install && pnpm exec playwright install chromium
 
 ## AWSデプロイ
 
-`deploy/terraform/`にVPC/ALB/ECS Fargate/RDS PostgreSQL 18/ECR/Secrets Manager一式があります。ADR-0017に構成理由を記録しています。
+`deploy/terraform/`にCloudFront/VPC/ALB/ECS Fargate/RDS PostgreSQL 18/ECR/Secrets Manager一式があり、ブラウザとWebhookはCloudFrontのHTTPSで受けてALBへ転送します。構成理由はADR-0017とADR-0019に記録しています。
 
 ```bash
 cd deploy/terraform
