@@ -128,17 +128,19 @@ test.describe("admin console", () => {
     await page.unroute("**/admin/events");
   });
 
-  // セッションを消すので最後に置く
-  test("CSRFのCookieが切れた後の操作は、返金せずに再読み込みを促す", async () => {
+  test("CSRFのCookieが切れた後の操作は、返金せずに画面を開き直すよう促す", async () => {
     await page.goto(`/admin/payments/${capturedID}`);
     await page.context().clearCookies({ name: "kessai_csrf" });
     await page.getByLabel("返金額（円）").fill("100");
     await page.getByRole("button", { name: "返金する" }).click();
     await page.locator("#refund-dialog").getByRole("button", { name: "実行する" }).click();
-    await expect(page.getByRole("alert")).toContainText("再読み込みしてから操作し直してください");
+    await expect(page.getByRole("alert")).toContainText("画面を開き直してから操作し直してください");
+    // サーバーの状態で返金されていないことを確かめる
+    await page.reload();
     await expect(page.locator("dd", { hasText: "300円" })).toBeVisible();
   });
 
+  // セッションを消すので最後に置く
   test("セッションが切れた後の操作は、ログイン画面へ移す", async () => {
     await page.goto(`/admin/payments/${capturedID}`);
     await page.context().clearCookies({ name: "kessai_admin_sid" });
