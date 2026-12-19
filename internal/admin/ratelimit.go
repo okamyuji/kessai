@@ -20,7 +20,8 @@ func NewRateLimiter(window time.Duration, limit int) *RateLimiter {
 	return &RateLimiter{window: window, limit: limit, events: map[string][]time.Time{}, now: time.Now}
 }
 
-// Allow key（メール or IP）を1つ加算し、windowの中でlimit以内かを返す
+// Allow windowの中の試行がlimit未満ならkey（メール or IP）の試行として記録して許します。
+// 拒んだ試行は記録しないので、連打されても記録はkeyごとにlimit件までにとどまります。
 func (l *RateLimiter) Allow(key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -32,7 +33,10 @@ func (l *RateLimiter) Allow(key string) bool {
 			kept = append(kept, t)
 		}
 	}
-	kept = append(kept, now)
+	allowed := len(kept) < l.limit
+	if allowed {
+		kept = append(kept, now)
+	}
 	l.events[key] = kept
-	return len(kept) <= l.limit
+	return allowed
 }

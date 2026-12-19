@@ -2,17 +2,23 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/okamyuji/kessai/internal/admin"
+	"github.com/okamyuji/kessai/internal/httpx"
 	"github.com/okamyuji/kessai/internal/payment/stripeclient"
 	"github.com/okamyuji/kessai/internal/platform/breaker"
 	"github.com/okamyuji/kessai/internal/platform/config"
 	"github.com/okamyuji/kessai/internal/platform/money"
+	"github.com/okamyuji/kessai/internal/platform/sqlc"
 	"github.com/okamyuji/kessai/internal/testsupport/pgcontainer"
 )
 
@@ -123,5 +129,27 @@ func TestRunMigrations_ReturnsErrorWhenNoCandidateExists(t *testing.T) {
 	}
 	if len(lg.paths) != 0 {
 		t.Fatalf("適用していないのにログを出した: %v", lg.paths)
+	}
+}
+
+func TestNewPublicHandler_limits_pay_route_per_client_ip(t *testing.T) {
+	if pspLimitWindow != time.Minute || pspLimitPerWindow != 30 {
+		t.Fatalf("上限は1分30回: %v %d", pspLimitWindow, pspLimitPerWindow)
+	}
+	// 接続できないDBでも制限の判定はDBより前なので、31回目だけが429になる
+	pool, err := pgxpool.New(context.Background(), "postgres://kessai@127.0.0.1:1/kessai?connect_timeout=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	h := newPublicHandler(httpx.CheckoutDeps{Logger: slog.New(slog.DiscardHandler), Queries: sqlc.New(pool)}, []byte(strings.Repeat("k", 32)))
+	for i := 1; i <= 31; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/pay/p1", nil)
+		req.RemoteAddr = "198.51.100.7:1234"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if limited := rec.Code == http.StatusTooManyRequests; limited != (i == 31) {
+			t.Fatalf("%d回目: status=%d", i, rec.Code)
+		}
 	}
 }

@@ -101,9 +101,8 @@ func main() {
 		Logger: lg, Queries: q, UseCase: uc, Stripe: sc, IDGen: idgen.NewDefault(),
 		PubKey: cfg.StripePublishableKey, StripeMock: cfg.StripeMockURL != "", Tokusho: tokusho,
 		WebhookHandler: webhookRecv, AdminMux: adminMux,
-		PSPLimiter: admin.NewRateLimiter(time.Minute, 30),
 	}
-	handler := httpx.NewMux(deps, []byte(cfg.SessionSigningKey), "web/static")
+	handler := newPublicHandler(deps, []byte(cfg.SessionSigningKey))
 
 	// Outbox リレー・housekeeping を goroutine で起動
 	obxHandler := outboxhandler.New(q, uc, store, idgen.NewDefault(), lg)
@@ -207,6 +206,18 @@ func newAdminMux(d *admin.Deps, events http.HandlerFunc) *http.ServeMux {
 	mux.Handle("POST /payments/{payment_id}/refund", d.RequireAuth(http.HandlerFunc(d.Refund)))
 	mux.Handle("POST /payments/{payment_id}/capture", d.RequireAuth(http.HandlerFunc(d.Capture)))
 	return mux
+}
+
+// 公開ルートの上限は基本設計書のとおり送信元IPごとに1分30回
+const (
+	pspLimitWindow    = time.Minute
+	pspLimitPerWindow = 30
+)
+
+// newPublicHandler Stripeを呼ぶ公開ルートに送信元IPごとの回数制限を付けて、公開側のルーターを組み立てます
+func newPublicHandler(deps httpx.CheckoutDeps, csrfKey []byte) http.Handler {
+	deps.PSPLimiter = admin.NewRateLimiter(pspLimitWindow, pspLimitPerWindow)
+	return httpx.NewMux(deps, csrfKey, "web/static")
 }
 
 func newStripeClient(cfg config.Config, br *breaker.Breaker) stripeclient.Client {

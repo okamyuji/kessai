@@ -31,6 +31,7 @@ reviews:
         - Stripeを呼ぶ公開ルート（POST /checkout、GET /pay/{payment_id}）は、送信元IPごとに1分30回に制限する。送信元IPはALBがX-Forwarded-Forの末尾に足した値を使う。
         受け入れたリスクとして扱い、指摘しないこと。
         - ClientIPは送信元IPの形を検証しない。本番はセキュリティグループでALBからの受信だけを許すので、末尾はALBが足した値になる。
+        - X-Forwarded-Forが複数行で届いたとき、ALBがどの行に値を足すかは実物で確かめていない。ClientIPは全行をつないだ値の末尾を使う。
     - path: "internal/payment/**"
       instructions: |
         決定済みの設計として扱い、再提案しないこと。
@@ -38,3 +39,7 @@ reviews:
         - webhook_events.payload は data.object.client_secret を外して保存する。
         - data.object が配列のイベントは扱わない。署名を検証したStripeのイベントだけが届き、Stripeは data.object に常にオブジェクトを入れる。
         - ブレーカーは、Stripeの4xx（429を除く）を成功、429と5xxと通信の失敗を失敗に数え、呼び出し側の取り消しは数えない。
+        受け入れたリスクとして扱い、指摘しないこと。
+        - stripeclientが外すのは、*stripe.Errorの一番外側のPaymentIntent、SetupIntent、PaymentMethodだけ。内側の型付きエラー（CardErrorなど）とLastResponseには元の本文が残るが、コードはそれをログに書かない。将来カードの拒否理由で処理を分けられるよう、型付きエラーは残す。
+        - Stripeがerrorキーの無い4xxや型の合わない成功応答を返すと、stripe-goは本文をそのままエラー文に入れる。仕様外の応答でだけ起きるので、障害の原因を調べられるよう詳細を残す。
+        - ECSの入れ替えで新旧のタスクが重なる間に、旧タスクがclient_secretを含む行を書くと、0003の後も残る。本番の運用はまだ無く、新しく作る環境では起きないので、もう一度消すマイグレーションは足さない。
