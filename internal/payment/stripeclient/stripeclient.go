@@ -110,7 +110,7 @@ func (c *realClient) CreatePaymentIntent(ctx context.Context, req CreateIntentRe
 	pi, err := c.api.V1PaymentIntents.Create(ctx, params)
 	report(permit, err)
 	if err != nil {
-		return nil, fmt.Errorf("stripeclient: PaymentIntent作成失敗: %w", err)
+		return nil, fmt.Errorf("stripeclient: PaymentIntent作成失敗: %w", withoutIntents(err))
 	}
 	return intentFromStripe(pi), nil
 }
@@ -131,7 +131,7 @@ func (c *realClient) CapturePaymentIntent(ctx context.Context, req CaptureReques
 	pi, err := c.api.V1PaymentIntents.Capture(ctx, req.PaymentIntentID, params)
 	report(permit, err)
 	if err != nil {
-		return nil, fmt.Errorf("stripeclient: Capture失敗: %w", err)
+		return nil, fmt.Errorf("stripeclient: Capture失敗: %w", withoutIntents(err))
 	}
 	return intentFromStripe(pi), nil
 }
@@ -144,7 +144,7 @@ func (c *realClient) RetrievePaymentIntent(ctx context.Context, id string) (*Int
 	pi, err := c.api.V1PaymentIntents.Retrieve(ctx, id, nil)
 	report(permit, err)
 	if err != nil {
-		return nil, fmt.Errorf("stripeclient: PaymentIntent取得失敗: %w", err)
+		return nil, fmt.Errorf("stripeclient: PaymentIntent取得失敗: %w", withoutIntents(err))
 	}
 	return intentFromStripe(pi), nil
 }
@@ -181,7 +181,7 @@ func (c *realClient) Refund(ctx context.Context, req RefundRequest) (*Refund, er
 	rf, err := c.api.V1Refunds.Create(ctx, params)
 	report(permit, err)
 	if err != nil {
-		return nil, fmt.Errorf("stripeclient: Refund失敗: %w", err)
+		return nil, fmt.Errorf("stripeclient: Refund失敗: %w", withoutIntents(err))
 	}
 	return &Refund{
 		ID:              rf.ID,
@@ -189,6 +189,18 @@ func (c *realClient) Refund(ctx context.Context, req RefundRequest) (*Refund, er
 		AmountJPY:       rf.Amount,
 		PaymentIntentID: piIDFrom(rf.PaymentIntent),
 	}, nil
+}
+
+// withoutIntents Stripeのエラーから、client_secretを含むPaymentIntentとSetupIntent、購入者の情報を含むPaymentMethodを外した写しを返します。
+// stripe.ErrorのError()は構造体全体をJSONで書き出すので、そのまま包むとログにclient_secretが出ます。
+func withoutIntents(err error) error {
+	var se *stripe.Error
+	if !errors.As(err, &se) {
+		return err
+	}
+	cp := *se
+	cp.PaymentIntent, cp.SetupIntent, cp.PaymentMethod = nil, nil, nil
+	return &cp
 }
 
 // report Stripe呼び出しの結果をブレーカーへ報告します。
