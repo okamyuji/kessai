@@ -82,9 +82,11 @@ func main() {
 	webhookRecv := webhook.New(lg, pool, q, idgen.NewDefault(), cfg.StripeWebhookSecret)
 	webhookRecv.AfterStore = func() { sseHub.Publish("webhook.received", "{}") }
 
-	// 初期管理者の作成（FR-D3）。ADMIN_EMAILとADMIN_INITIAL_PASSWORDが揃っていて未作成のときのみ作成
+	// 初期管理者の作成（FR-D3）。ADMIN_EMAILとADMIN_INITIAL_PASSWORDが揃っていて未作成のときのみ作成。
+	// 失敗したまま動くとヘルスチェックは通るのに誰もログインできないので、起動を止めて再起動で再試行させる
 	if err := admin.EnsureInitialAdmin(context.Background(), q, idgen.NewDefault(), cfg.AdminEmail, cfg.AdminInitialPassword); err != nil {
 		lg.Error("初期管理者の作成に失敗", "err", err)
+		os.Exit(1)
 	}
 
 	c := core{lg: lg, q: q, sc: sc, uc: uc, store: store, br: br}
