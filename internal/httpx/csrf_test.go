@@ -12,7 +12,7 @@ import (
 )
 
 func TestCSRF_mismatch_tells_user_to_reopen_page(t *testing.T) {
-	mw := httpx.NewCSRF([]byte(strings.Repeat("k", 32)), true, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	mw := httpx.NewCSRF([]byte(strings.Repeat("k", 32)), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	h := mw(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Fatal("CSRFの無い要求が次のハンドラに届いた")
 	}))
