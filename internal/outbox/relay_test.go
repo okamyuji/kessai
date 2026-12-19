@@ -306,7 +306,7 @@ func (p failingCommitPool) Begin(ctx context.Context) (pgx.Tx, error) {
 type failingCommitTx struct{ pgx.Tx }
 
 func (t failingCommitTx) Commit(ctx context.Context) error {
-	_ = t.Tx.Rollback(ctx)
+	_ = t.Rollback(ctx)
 	return errors.New("commit failed")
 }
 
