@@ -1,0 +1,23 @@
+# CodeRabbit 設定
+# 生成コード（sqlc、templ）と配布物のままのhtmxはレビュー対象から外す
+language: "ja-JP"
+reviews:
+  path_filters:
+    - "!internal/platform/sqlc/**"
+    - "!web/templates/*_templ.go"
+    - "!web/static/htmx.min.js"
+  path_instructions:
+    - path: "internal/admin/**"
+      instructions: |
+        決定済みの設計として扱い、再提案しないこと。
+        - 管理画面のキャプチャと返金は、Stripeを同期で呼ぶ（ADR-0018）。ブレーカーがOpenなら503を返す。
+        - セッションとCSRFのCookieは常にSecure、HttpOnly、SameSite=Laxを付ける。ブラウザは http://127.0.0.1 と http://localhost を安全なコンテキストとして扱うので、ローカル環境の開発もhttpのまま動く。Secureを外す設定は設けない。
+    - path: "internal/httpx/**"
+      instructions: |
+        決定済みの設計として扱い、再提案しないこと。
+        - 決済確認ページ（/pay/{payment_id}）は表示のたびに、PaymentIntent IDでStripeからclient_secretを取り直す。Stripeがclient_secretの保存を禁じているため、response_snapshotには入れない。
+        - CSRFのCookieは常にSecureを付ける。
+    - path: "internal/payment/**"
+      instructions: |
+        決定済みの設計として扱い、再提案しないこと。
+        - idempotency_keys.response_snapshot には決済IDと状態だけを入れ、client_secretは入れない。
