@@ -29,10 +29,10 @@ reviews:
         決定済みの設計として扱い、再提案しないこと。
         - 決済確認ページ（/pay/{payment_id}）は表示のたびに、PaymentIntent IDでStripeからclient_secretを取り直す。Stripeがclient_secretの保存を禁じているため、response_snapshotには入れない。
         - CSRFのCookieは常にSecureを付ける。
-        - Stripeを呼ぶ公開ルート（POST /checkout、GET /pay/{payment_id}）は、送信元IPごとに1分30回に制限する。送信元IPはALBがX-Forwarded-Forの末尾に足した値を使う。
+        - Stripeを呼ぶ公開ルート（POST /checkout、GET /pay/{payment_id}）は、送信元IPごとに1分30回に制限する。送信元IPは信頼する中継（TRUSTED_PROXY_HOPS段）がX-Forwarded-Forに足した値を使う。AWS構成はCloudFrontとALBの2段（ADR-0019）。
         受け入れたリスクとして扱い、指摘しないこと。
         - ClientIPは送信元IPの形を検証しない。本番はセキュリティグループでALBからの受信だけを許すので、末尾はALBが足した値になる。
-        - X-Forwarded-Forが複数行で届いたとき、ALBがどの行に値を足すかは実物で確かめていない。ClientIPは全行をつないだ値の末尾を使う。
+        - X-Forwarded-Forが複数行で届いたとき、ALBがどの行に値を足すかは実物で確かめていない。ClientIPは全行をつないだ値の末尾から、TRUSTED_PROXY_HOPS段目を使う。
     - path: "internal/payment/**"
       instructions: |
         決定済みの設計として扱い、再提案しないこと。
@@ -47,3 +47,9 @@ reviews:
         - ブレーカーは、Openになる前に取った許可の成否も、Half-Openの間に届けば数える。古い呼び出しの成否もその時点のStripeの状態を表すため。
         - 決済確認ページのPaymentIntentの取得も、キャプチャや返金と同じブレーカーに結果を数える。どれも同じStripeへの呼び出しで、Stripeの障害を1つの状態で表すため。
         - ECSの入れ替えで新旧のタスクが重なる間に、旧タスクがclient_secretを含む行を書くと、0003の後も残る。本番の運用はまだ無く、新しく作る環境では起きないので、もう一度消すマイグレーションは足さない。
+    - path: "deploy/terraform/**"
+      instructions: |
+        決定済みの設計として扱い、再提案しないこと（ADR-0017、ADR-0019）。
+        - ブラウザとStripeのWebhookはCloudFrontの既定のドメイン（HTTPS）を使い、独自ドメインとACMは使わない。
+        - ALBはHTTPだけで、CloudFrontのプレフィックスリストからの受信と、X-Origin-Verifyヘッダが一致する要求だけを転送する。
+        - アプリはTRUSTED_PROXY_HOPS=2で、X-Forwarded-Forの末尾から2番目を送信元IPアドレスにする。

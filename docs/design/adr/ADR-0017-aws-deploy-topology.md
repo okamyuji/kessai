@@ -10,7 +10,7 @@ Accepted（2026-08-11）
 
 ## 決定
 
-`deploy/terraform/`は次の共通要素を持ちます。VPC（2AZ、public/private各2サブネット）、ALB（HTTPリスナ、public配置）、ECS Fargate、ECR、RDS PostgreSQL 18.4（db.t4g.micro、gp3 20GB、private配置、暗号化）、Secrets Manager、CloudWatch Logs（14日保持）。
+`deploy/terraform/`は次の共通要素を持ちます。CloudFront（HTTPSの配信、ADR-0019）、VPC（2AZ、public/private各2サブネット）、ALB（HTTPリスナ、public配置、CloudFrontからの受信だけを許可）、ECS Fargate、ECR、RDS PostgreSQL 18.7（db.t4g.micro、gp3 20GB、private配置、暗号化）、Secrets Manager、CloudWatch Logs（14日保持）。
 
 `enable_budget_mode`変数で以下を切り替えます。
 

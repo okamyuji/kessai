@@ -2,23 +2,25 @@
 
 ## 構成
 
-- VPC（`/16`、AZ×2、public/private サブネット各1組、NAT×1でコスト抑制）
-- ALB（HTTPのみ、ヘルスチェック `GET /`）
+- CloudFront（ブラウザとStripeのWebhookはここのHTTPS `https://*.cloudfront.net` を使う。キャッシュはしない）
+- VPC（`/16`、AZ×2、publicとprivateのサブネット各1組、NAT×1でコスト抑制）
+- ALB（HTTPのみ、ヘルスチェック `GET /healthz`、CloudFrontからの受信だけを許可し、この配信が付ける秘密のヘッダがない要求は403で断る）
 - ECS Fargate（`0.5vCPU/1GB`、desired_count=1、awsvpcネットワーク）
 - ECR（scan_on_push、直近5世代保持）
 - RDS PostgreSQL 18.7（`db.t4g.micro`、gp3 20GB、private配置、暗号化）
-- Secrets Manager（DB URL/Stripeキー/セッションキーをまとめて保存、タスクに環境変数として注入）
+- Secrets Manager（DB URL/Stripeキー/セッションキー/初期管理者をまとめて保存、タスクに環境変数として注入）
 - CloudWatch Logs（`/ecs/kessai-dev`、14日保持）
 
 ## 変数
 
-`terraform.tfvars` に少なくとも以下を設定してください。`session_signing_key` は `openssl rand -hex 32` で生成します。例の値のままではアプリが起動しません。
+`terraform.tfvars` に少なくとも以下を設定してください。`session_signing_key` は `openssl rand -hex 32` で生成します。`admin_initial_password` はDBに管理者がいないときに、`admin_email` の管理者を作るのに使います。どちらも例の値のままではアプリが起動しません。
 
 ```hcl
 stripe_secret_key      = "sk_test_xxxxx"
 stripe_publishable_key = "pk_test_xxxxx"
 stripe_webhook_secret  = "whsec_xxxxx"
 admin_email            = "admin@example.com"
+admin_initial_password = "推測されにくい値（openssl rand -base64 18 など）"
 session_signing_key    = "please-generate-32bytes-random-string!!"
 ```
 
@@ -43,13 +45,16 @@ docker push $(terraform output -raw ecr_repository_url):latest
 # 4. ECS サービスの再デプロイ（新イメージを反映）
 aws ecs update-service --cluster $(terraform output -raw cluster_name) --service kessai-dev --force-new-deployment
 
-# 5. 動作確認
-curl -w "\ntime=%{time_total}s\n" http://$(terraform output -raw alb_dns)/
+# 5. 動作確認（マイグレーションはアプリの起動時に当たる）
+curl -w "\ntime=%{time_total}s\n" $(terraform output -raw app_url)/healthz
 
-# 6. マイグレーション適用（初回のみ）
-# ローカルからRDSへ直接届かないため、bastion か ecs exec 経由で `migrate` を実行するか、
-# アプリのentrypointに migrations 実行を組み込む拡張が必要。
+# 6. StripeのWebhookの送信先を登録する
+echo "$(terraform output -raw app_url)/webhooks/stripe"
 ```
+
+管理画面は `$(terraform output -raw app_url)/admin/login` から、`admin_email` と `admin_initial_password` でログインします。セッションのCookieにはSecureが付くので、HTTPSのCloudFrontを通す必要があります。ALBのURLへ直接つなぐと403です。
+
+アプリはX-Forwarded-Forの末尾から2番目（CloudFrontが足した利用者のIPアドレス）を回数制限の鍵にします（タスク定義の `TRUSTED_PROXY_HOPS=2`）。
 
 ## 撤退
 
@@ -57,4 +62,4 @@ curl -w "\ntime=%{time_total}s\n" http://$(terraform output -raw alb_dns)/
 terraform destroy
 ```
 
-課金対象: ALB、NAT Gateway、RDSインスタンス、CloudWatch Logsが主。学習用途では常時起動を避け、使わないときは `terraform destroy` を推奨します。
+課金対象: ALB、NAT Gateway、RDSインスタンス、CloudWatch Logsが主。CloudFrontは転送量とリクエスト数で課金されます（[料金](https://aws.amazon.com/cloudfront/pricing/)）。学習用途では常時起動を避け、使わないときは `terraform destroy` を推奨します。

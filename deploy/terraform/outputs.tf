@@ -1,5 +1,10 @@
+output "app_url" {
+  description = "ブラウザとStripeのWebhookが使うURL（CloudFrontのHTTPS）"
+  value       = "https://${aws_cloudfront_distribution.app.domain_name}"
+}
+
 output "alb_dns" {
-  description = "ALBのDNS名（決済ページのエンドポイント）"
+  description = "ALBのDNS名（CloudFrontを通らない要求は403になるので、ブラウザからは開けない）"
   value       = aws_lb.app.dns_name
 }
 

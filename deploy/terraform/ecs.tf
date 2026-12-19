@@ -70,6 +70,7 @@ locals {
     { name = "STRIPE_WEBHOOK_SECRET",  valueFrom = "${aws_secretsmanager_secret.app.arn}:STRIPE_WEBHOOK_SECRET::" },
     { name = "SESSION_SIGNING_KEY",    valueFrom = "${aws_secretsmanager_secret.app.arn}:SESSION_SIGNING_KEY::" },
     { name = "ADMIN_EMAIL",            valueFrom = "${aws_secretsmanager_secret.app.arn}:ADMIN_EMAIL::" },
+    { name = "ADMIN_INITIAL_PASSWORD", valueFrom = "${aws_secretsmanager_secret.app.arn}:ADMIN_INITIAL_PASSWORD::" },
   ]
 }
 
@@ -98,6 +99,8 @@ resource "aws_ecs_task_definition" "app" {
       { name = "CAPTURE_MODE", value = "manual" },
       { name = "CHECKOUT_EXPIRY_MINUTES", value = "60" },
       { name = "AUTH_EXPIRY_DAYS", value = "21" },
+      # CloudFrontとALBの2段がX-Forwarded-Forに値を足す
+      { name = "TRUSTED_PROXY_HOPS", value = "2" },
     ]
     secrets = local.secrets
     logConfiguration = {
@@ -137,5 +140,5 @@ resource "aws_ecs_service" "app" {
     container_port   = var.container_port
   }
 
-  depends_on = [aws_lb_listener.http, aws_ecs_cluster_capacity_providers.main]
+  depends_on = [aws_lb_listener_rule.from_cloudfront, aws_ecs_cluster_capacity_providers.main]
 }
