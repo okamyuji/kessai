@@ -14,6 +14,19 @@ document.addEventListener('click', (ev) => {
   if (closer) closer.closest('dialog').close();
 });
 
+// 金額欄でのEnterは、閉じたダイアログ内の「実行する」を既定のボタンとして送信してしまうので、確認ダイアログへ回す
+document.addEventListener(
+  'submit',
+  (ev) => {
+    const opener = ev.target.querySelector('[data-confirm]');
+    if (!opener || ev.submitter?.closest('dialog[open]')) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    opener.click();
+  },
+  true,
+);
+
 // 失敗の応答（RFC 9457のProblem JSON）のdetailを画面に出す。成功はHX-Refreshで読み直される。
 document.addEventListener('htmx:responseError', (ev) => {
   const box = document.getElementById('action-error');

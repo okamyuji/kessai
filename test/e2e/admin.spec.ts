@@ -38,6 +38,8 @@ test.describe("admin console", () => {
     await page.getByLabel("状態").selectOption("captured");
     await page.getByRole("button", { name: "絞り込む" }).click();
     await expect(page).toHaveURL(/state=captured/);
+    // 一覧の写しをタブに残さないので、ログアウト後に戻るボタンで決済の情報が見えない
+    expect(await page.evaluate(() => sessionStorage.getItem("htmx-history-cache"))).toBeNull();
     await expect(page.getByRole("link", { name: authorizedID })).toHaveCount(0);
     await page.getByRole("link", { name: capturedID }).click();
 
@@ -67,6 +69,22 @@ test.describe("admin console", () => {
     await expect(page.locator("dd", { hasText: "partially_refunded" })).toBeVisible();
   });
 
+  test("金額欄でEnterを押しても、確認ダイアログを経ずに返金は送られない", async () => {
+    await page.goto(`/admin/payments/${capturedID}`);
+    let refundRequests = 0;
+    page.on("request", (req) => {
+      if (req.method() === "POST" && req.url().endsWith("/refund")) refundRequests++;
+    });
+    await page.getByLabel("返金額（円）").fill("100");
+    await page.getByLabel("返金額（円）").press("Enter");
+
+    const dialog = page.locator("#refund-dialog");
+    await expect(dialog).toContainText("100円を返金します");
+    await dialog.getByRole("button", { name: "やめる" }).click();
+    await expect(dialog).not.toBeVisible();
+    expect(refundRequests).toBe(0);
+  });
+
   test("authorized の決済を確認ダイアログを経てキャプチャできる", async () => {
     await page.goto(`/admin/payments/${authorizedID}`);
     await page.getByRole("button", { name: "キャプチャする" }).click();
@@ -83,26 +101,42 @@ test.describe("admin console", () => {
     await page.goto("/admin/events");
     await expect(page.getByRole("heading", { name: "イベントログ" })).toBeVisible();
 
-    const eventID = `evt_e2e_${randomUUID().replaceAll("-", "")}`;
-    const payload = JSON.stringify({
-      id: eventID,
-      object: "event",
-      api_version: stripeAPIVersion,
-      created: Math.floor(Date.now() / 1000),
-      type: "payment_intent.succeeded",
-      data: { object: { id: "pi_e2e_unknown", object: "payment_intent", amount: 1000 } },
-    });
-    const timestamp = Math.floor(Date.now() / 1000);
-    const signature = createHmac("sha256", webhookSecret).update(`${timestamp}.${payload}`).digest("hex");
-    const resp = await page.request.post("/webhooks/stripe", {
-      data: payload,
-      headers: { "Content-Type": "application/json", "Stripe-Signature": `t=${timestamp},v1=${signature}` },
-    });
-    expect(resp.status()).toBe(200);
+    // 1件目でパネルが差し替わった後も、2件目の通知で再び読み直せることまで確かめる
+    for (let i = 0; i < 2; i++) {
+      const eventID = await sendWebhook(page);
+      const row = page.getByRole("row", { name: new RegExp(eventID) });
+      await expect(row).toBeVisible();
+      await expect(row).toContainText("処理済み", { timeout: 15_000 });
+    }
+  });
 
-    // 再読み込みせずに、受信の行が現れ、Outboxの処理後に「処理済み」へ変わる
-    const row = page.getByRole("row", { name: new RegExp(eventID) });
-    await expect(row).toBeVisible();
-    await expect(row).toContainText("処理済み", { timeout: 15_000 });
+  // セッションを消すので最後に置く
+  test("セッションが切れた後の操作は、ログイン画面へ移す", async () => {
+    await page.goto(`/admin/payments/${capturedID}`);
+    await page.context().clearCookies({ name: "kessai_admin_sid" });
+    await page.getByLabel("返金額（円）").fill("100");
+    await page.getByRole("button", { name: "返金する" }).click();
+    await page.locator("#refund-dialog").getByRole("button", { name: "実行する" }).click();
+    await expect(page).toHaveURL(/\/admin\/login$/);
   });
 });
+
+async function sendWebhook(page: Page): Promise<string> {
+  const eventID = `evt_e2e_${randomUUID().replaceAll("-", "")}`;
+  const payload = JSON.stringify({
+    id: eventID,
+    object: "event",
+    api_version: stripeAPIVersion,
+    created: Math.floor(Date.now() / 1000),
+    type: "payment_intent.succeeded",
+    data: { object: { id: "pi_e2e_unknown", object: "payment_intent", amount: 1000 } },
+  });
+  const timestamp = Math.floor(Date.now() / 1000);
+  const signature = createHmac("sha256", webhookSecret).update(`${timestamp}.${payload}`).digest("hex");
+  const resp = await page.request.post("/webhooks/stripe", {
+    data: payload,
+    headers: { "Content-Type": "application/json", "Stripe-Signature": `t=${timestamp},v1=${signature}` },
+  });
+  expect(resp.status()).toBe(200);
+  return eventID;
+}

@@ -14,13 +14,6 @@ FROM payments
 WHERE id = $1
 FOR UPDATE;
 
--- name: ListPayments :many
-SELECT id, product_id, amount_jpy, refunded_jpy, state, stripe_payment_intent_id, created_at, updated_at
-FROM payments
-WHERE (sqlc.narg('state')::payment_state IS NULL OR state = sqlc.narg('state')::payment_state)
-ORDER BY created_at DESC
-LIMIT $1 OFFSET $2;
-
 -- name: UpdatePaymentState :one
 UPDATE payments
 SET state = $2, updated_at = now()
@@ -53,5 +46,5 @@ FROM payments
 WHERE (sqlc.narg('state')::payment_state IS NULL OR state = sqlc.narg('state')::payment_state)
   AND (sqlc.narg('created_from')::timestamptz IS NULL OR created_at >= sqlc.narg('created_from')::timestamptz)
   AND (sqlc.narg('created_to')::timestamptz IS NULL OR created_at < sqlc.narg('created_to')::timestamptz)
-ORDER BY created_at DESC
+ORDER BY created_at DESC, id DESC
 LIMIT sqlc.arg('limit') OFFSET sqlc.arg('offset');

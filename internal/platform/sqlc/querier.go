@@ -35,7 +35,6 @@ type Querier interface {
 	ListOutboxEvents(ctx context.Context, limit int32) ([]OutboxEvent, error)
 	ListOutboxEventsByWebhookEventIDs(ctx context.Context, webhookEventIds []string) ([]OutboxEvent, error)
 	ListPaymentTransitions(ctx context.Context, paymentID string) ([]PaymentTransition, error)
-	ListPayments(ctx context.Context, arg ListPaymentsParams) ([]Payment, error)
 	// 期間は [created_from, created_to) の半開区間。NULLの条件は絞り込まない。
 	ListPaymentsFiltered(ctx context.Context, arg ListPaymentsFilteredParams) ([]Payment, error)
 	ListProducts(ctx context.Context, limit int32) ([]Product, error)

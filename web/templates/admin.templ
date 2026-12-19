@@ -37,6 +37,7 @@ templ AdminLayout(title string, br breaker.State, csrfToken string) {
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1"/>
 			<title>{ title } | kessai 管理</title>
+			<meta name="htmx-config" content='{"historyCacheSize":0}'/>
 			<link rel="stylesheet" href="/static/tailwind.css"/>
 			<script src="/static/htmx.min.js" defer></script>
 			<script src="/static/admin-actions.js" defer></script>

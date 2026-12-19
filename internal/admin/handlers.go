@@ -55,17 +55,27 @@ func UserIDFromContext(ctx context.Context) string {
 	return v
 }
 
+// redirectToLogin htmxの要求はXHRが303を追ってログイン画面を取り込むだけで画面が変わらないので、HX-Redirectでページごと移す。
+func redirectToLogin(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("HX-Request") == "true" {
+		w.Header().Set("HX-Redirect", "/admin/login")
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	http.Redirect(w, r, "/admin/login", http.StatusSeeOther)
+}
+
 // RequireAuth セッションを検証し、未認証は /admin/login にリダイレクトします
 func (d *Deps) RequireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie(SessionCookieName)
 		if err != nil {
-			http.Redirect(w, r, "/admin/login", http.StatusSeeOther)
+			redirectToLogin(w, r)
 			return
 		}
 		uid, err := d.Sessions.LookupSession(r.Context(), c.Value)
 		if err != nil {
-			http.Redirect(w, r, "/admin/login", http.StatusSeeOther)
+			redirectToLogin(w, r)
 			return
 		}
 		ctx := context.WithValue(r.Context(), ctxKeyAdminID{}, uid)

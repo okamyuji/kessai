@@ -176,56 +176,13 @@ func (q *Queries) ListPaymentTransitions(ctx context.Context, paymentID string) 
 	return items, nil
 }
 
-const listPayments = `-- name: ListPayments :many
-SELECT id, product_id, amount_jpy, refunded_jpy, state, stripe_payment_intent_id, created_at, updated_at
-FROM payments
-WHERE ($3::payment_state IS NULL OR state = $3::payment_state)
-ORDER BY created_at DESC
-LIMIT $1 OFFSET $2
-`
-
-type ListPaymentsParams struct {
-	Limit  int32
-	Offset int32
-	State  *PaymentState
-}
-
-func (q *Queries) ListPayments(ctx context.Context, arg ListPaymentsParams) ([]Payment, error) {
-	rows, err := q.db.Query(ctx, listPayments, arg.Limit, arg.Offset, arg.State)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []Payment{}
-	for rows.Next() {
-		var i Payment
-		if err := rows.Scan(
-			&i.ID,
-			&i.ProductID,
-			&i.AmountJpy,
-			&i.RefundedJpy,
-			&i.State,
-			&i.StripePaymentIntentID,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listPaymentsFiltered = `-- name: ListPaymentsFiltered :many
 SELECT id, product_id, amount_jpy, refunded_jpy, state, stripe_payment_intent_id, created_at, updated_at
 FROM payments
 WHERE ($1::payment_state IS NULL OR state = $1::payment_state)
   AND ($2::timestamptz IS NULL OR created_at >= $2::timestamptz)
   AND ($3::timestamptz IS NULL OR created_at < $3::timestamptz)
-ORDER BY created_at DESC
+ORDER BY created_at DESC, id DESC
 LIMIT $5 OFFSET $4
 `
 

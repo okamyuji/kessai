@@ -156,3 +156,24 @@ func TestDashboard_returns_full_page_for_htmx_history_restore(t *testing.T) {
 		t.Fatalf("履歴の復元はbody全体を差し替えるので、ページ全体を返すべき: %s", body)
 	}
 }
+
+func TestDashboard_pages_rows_with_same_created_at_without_gaps(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	_, deps, _, _ := setupCapturedPayment(t, ctx, pool)
+	for range 50 {
+		insertPaymentInState(t, ctx, pool, "authorized")
+	}
+	if _, err := pool.Exec(ctx, `UPDATE payments SET created_at = '2026-12-01T00:00:00Z'`); err != nil {
+		t.Fatalf("align created_at: %v", err)
+	}
+	var minID string
+	if err := pool.QueryRow(ctx, `SELECT min(id) FROM payments`).Scan(&minID); err != nil {
+		t.Fatalf("min id: %v", err)
+	}
+	page1 := recordAndCall(deps.Dashboard, httptest.NewRequest("GET", "/admin/", nil)).Body.String()
+	page2 := recordAndCall(deps.Dashboard, httptest.NewRequest("GET", "/admin/?page=2", nil)).Body.String()
+	if strings.Contains(page1, minID) || !strings.Contains(page2, minID) {
+		t.Fatal("作成日時が同じならIDの降順で並び、最小のIDは2ページ目に1回だけ載る")
+	}
+}
