@@ -175,11 +175,7 @@ func runMigrations(dsn string, lg interface {
 	var lastErr error
 	for _, path := range candidates {
 		path = filepath.Clean(path)
-		// #nosec G703 -- 候補パスは固定値と運用者が設定する環境変数のみで、外部入力を受けない
-		if _, err := os.Stat(path); err != nil {
-			lastErr = err
-			continue
-		}
+		// 存在しないパスはfileソースを開く段階で失敗するので、次の候補へ進む
 		m, err := migrate.New("file://"+path, migrateDSN(dsn))
 		if err != nil {
 			lastErr = err

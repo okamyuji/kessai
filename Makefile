@@ -62,7 +62,7 @@ lint: doclint gofmt-check vet golangci staticcheck govulncheck build
 
 crap:
 	go test -coverprofile=coverage.out -covermode=atomic ./... > /dev/null
-	go run ./cmd/crapcheck -profile=coverage.out -path=internal -exclude-prefix=internal/platform/sqlc,internal/payment/stripeclient,internal/testsupport
+	go run ./cmd/crapcheck -path=internal -exclude-prefix=internal/platform/sqlc,internal/payment/stripeclient,internal/testsupport
 
 allgates: lint test crap
 	@echo all gates ok

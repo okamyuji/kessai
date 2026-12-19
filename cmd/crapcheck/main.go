@@ -2,19 +2,25 @@
 // CRAP = complexity^2 * (1 - coverage)^3 + complexity
 // - complexity: gocycloが返す循環的複雑度
 // - coverage: 関数ごとのカバレッジ（0.0〜1.0）
-// カバレッジは `go test -coverprofile=... ./...` のプロファイルを `go tool cover -func=...` で関数別に集計したものを使います。
+// カバレッジは `go test -coverprofile=coverage.out ./...` のプロファイルを `go tool cover -func=coverage.out` で関数別に集計したものを使います。
 package main
 
 import (
 	"bufio"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/fzipp/gocyclo"
 )
+
+// coverProfile make crapが go test -coverprofile で書き出すファイル
+const coverProfile = "coverage.out"
 
 type funcCov struct {
 	file     string
@@ -39,58 +45,55 @@ type funcKey struct {
 }
 
 func main() {
-	profile := flag.String("profile", "coverage.out", "go test の -coverprofile 出力")
-	targetPath := flag.String("path", "./internal/...", "gocycloで解析する対象パス（複数指定可、カンマ区切り）")
-	threshold := flag.Float64("threshold", 15.0, "CRAP閾値（超過があれば非ゼロ終了）")
-	excludePrefix := flag.String("exclude-prefix", "internal/platform/sqlc", "対象外にするファイルパス接頭辞（カンマ区切り）")
-	flag.Parse()
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
 
-	covs, err := loadCoverages(*profile)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "coverage読込失敗:", err)
-		os.Exit(2)
+// run 終了コードを返します。閾値以上の関数があれば1、引数かカバレッジの読み込みに失敗すれば2です。
+func run(args []string, stdout, stderr io.Writer) int {
+	fset := flag.NewFlagSet("crapcheck", flag.ContinueOnError)
+	fset.SetOutput(stderr)
+	targetPath := fset.String("path", "./internal/...", "gocycloで解析する対象パス（複数指定可、カンマ区切り）")
+	threshold := fset.Float64("threshold", 15.0, "CRAP閾値（超過があれば非ゼロ終了）")
+	excludePrefix := fset.String("exclude-prefix", "internal/platform/sqlc", "対象外にするファイルパス接頭辞（カンマ区切り）")
+	if err := fset.Parse(args); err != nil {
+		return 2
 	}
 
-	targets := strings.Split(*targetPath, ",")
-	comps, err := runGocyclo(targets)
+	covs, err := loadCoverages()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "gocyclo実行失敗:", err)
-		os.Exit(2)
+		_, _ = fmt.Fprintln(stderr, "coverage読込失敗:", err)
+		return 2
 	}
 
+	comps := runGocyclo(strings.Split(*targetPath, ","))
 	excludes := splitAndTrim(*excludePrefix)
 
 	violations := 0
-	fmt.Println("complexity coverage crap function file:line")
+	_, _ = fmt.Fprintln(stdout, "complexity coverage crap function file:line")
 	for _, c := range comps {
 		if isExcluded(c.file, excludes) {
 			continue
 		}
-		key := funcKey{file: c.file, function: c.name, line: c.line}
-		cov, ok := lookupCoverage(covs, key, c)
-		if !ok {
-			// カバレッジ情報がない関数（未実行 or テスト対象外）はcov=0で計算
-			cov = 0
-		}
+		// カバレッジ情報がない関数（未実行 or テスト対象外）はcov=0で計算
+		cov, _ := lookupCoverage(covs, funcKey{file: c.file, function: c.name, line: c.line}, c)
 		inv := 1 - cov
 		crap := float64(c.complex*c.complex)*(inv*inv*inv) + float64(c.complex)
-		flag := ""
+		mark := ""
 		if crap >= *threshold {
-			flag = "  BAD"
+			mark = "  BAD"
 			violations++
 		}
-		fmt.Printf("%d %.3f %.3f %s.%s %s:%d%s\n", c.complex, cov, crap, c.pkg, c.name, c.file, c.line, flag)
+		_, _ = fmt.Fprintf(stdout, "%d %.3f %.3f %s.%s %s:%d%s\n", c.complex, cov, crap, c.pkg, c.name, c.file, c.line, mark)
 	}
 	if violations > 0 {
-		fmt.Fprintf(os.Stderr, "CRAP閾値 %.1f を超えた関数: %d件\n", *threshold, violations)
-		os.Exit(1)
+		_, _ = fmt.Fprintf(stderr, "CRAP閾値 %.1f を超えた関数: %d件\n", *threshold, violations)
+		return 1
 	}
+	return 0
 }
 
-func loadCoverages(path string) ([]funcCov, error) {
-	// go tool cover -func=<profile> の出力をパース
-	// 開発ツールとして固定コマンドを実行する
-	out, err := exec.Command("go", "tool", "cover", "-func="+path).Output() // #nosec G204 -- 開発用ツール
+func loadCoverages() ([]funcCov, error) {
+	out, err := exec.Command("go", "tool", "cover", "-func="+coverProfile).Output()
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +148,7 @@ func parseLoc(loc string) (string, int) {
 	return strings.Join(parts[:cut], ":"), line
 }
 
-func runGocyclo(targets []string) ([]funcComplexity, error) {
+func runGocyclo(targets []string) []funcComplexity {
 	// gocycloはGoパターン（./foo/...）をサポートしないためディレクトリに正規化する
 	normalized := make([]string, 0, len(targets))
 	for _, t := range targets {
@@ -157,43 +160,19 @@ func runGocyclo(targets []string) ([]funcComplexity, error) {
 		}
 		normalized = append(normalized, t)
 	}
-	args := append([]string{"-avg"}, normalized...)
-	// 開発用ツールで、gocycloの引数は自身が生成する
-	cmd := exec.Command("gocyclo", args...) // #nosec G204 -- 開発用ツール
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("gocyclo %v: %w", args, err)
-	}
-	// 出力形式: "COMPLEX PKG FUNC FILE:LINE:1"
 	var comps []funcComplexity
-	sc := bufio.NewScanner(strings.NewReader(string(out)))
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "Average") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 4 {
-			continue
-		}
-		comp, err := strconv.Atoi(fields[0])
-		if err != nil {
-			continue
-		}
-		pkg := fields[1]
-		name := fields[2]
-		loc := fields[3]
-		file, lineNo := parseLoc(loc)
-		// テストファイルは除外
-		if strings.HasSuffix(file, "_test.go") {
+	for _, st := range gocyclo.Analyze(normalized, nil).SortAndFilter(-1, 0) {
+		if strings.HasSuffix(st.Pos.Filename, "_test.go") {
 			continue
 		}
 		// gocyclo は "(*Type).Method" や "(Type).Method" 形式でメソッドを返すが、
 		// go tool cover -func はメソッド名だけを返すため、正規化する
-		name = stripReceiver(name)
-		comps = append(comps, funcComplexity{pkg: pkg, name: name, file: file, line: lineNo, complex: comp})
+		comps = append(comps, funcComplexity{
+			pkg: st.PkgName, name: stripReceiver(st.FuncName),
+			file: st.Pos.Filename, line: st.Pos.Line, complex: st.Complexity,
+		})
 	}
-	return comps, sc.Err()
+	return comps
 }
 
 // lookupCoverage `go tool cover -func` はモジュールパス付きの絶対相対パス（例 github.com/x/y/pkg/f.go）
