@@ -93,7 +93,7 @@ func main() {
 		LoginLimiter: admin.NewRateLimiter(15*time.Minute, 5),
 		IPLimiter:    admin.NewRateLimiter(15*time.Minute, 20),
 		Breaker:      br,
-		SessionTTL:   12 * time.Hour, SecureCookie: os.Getenv("KESSAI_INSECURE_COOKIE") == "",
+		SessionTTL:   12 * time.Hour,
 	}
 	adminMux := newAdminMux(adminDeps, sseHub.Handler)
 
@@ -102,8 +102,7 @@ func main() {
 		PubKey: cfg.StripePublishableKey, StripeMock: cfg.StripeMockURL != "", Tokusho: tokusho,
 		WebhookHandler: webhookRecv, AdminMux: adminMux,
 	}
-	secure := os.Getenv("KESSAI_INSECURE_COOKIE") == ""
-	handler := httpx.NewMux(deps, []byte(cfg.SessionSigningKey), secure, "web/static")
+	handler := httpx.NewMux(deps, []byte(cfg.SessionSigningKey), "web/static")
 
 	// Outbox リレー・housekeeping を goroutine で起動
 	obxHandler := outboxhandler.New(q, uc, store, idgen.NewDefault(), lg)

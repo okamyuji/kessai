@@ -63,9 +63,9 @@ func CSRFTokenFromContext(ctx context.Context) string {
 }
 
 // NewCSRF 署名付きCSRFトークンを発行・検証するミドルウェアを返します。
-// signingKeyは32バイト以上のランダムシークレット。cookieはHttpOnly・SameSite=Laxで発行します。
+// signingKeyは32バイト以上のランダムシークレット。cookieはSecure・HttpOnly・SameSite=Laxで発行します。ブラウザはlocalhostと127.0.0.1をhttpでも安全な接続とみなすため、開発時もSecureのまま動きます。
 // 検証は状態変更メソッド（POST/PUT/PATCH/DELETE）のみに行い、Cookieの値とヘッダかフォームフィールドの値がHMAC上一致することを求めます。
-func NewCSRF(signingKey []byte, secureCookie bool, logger *slog.Logger) func(http.Handler) http.Handler {
+func NewCSRF(signingKey []byte, logger *slog.Logger) func(http.Handler) http.Handler {
 	if len(signingKey) < 32 {
 		panic("httpx: CSRF signing key must be >= 32 bytes")
 	}
@@ -74,7 +74,7 @@ func NewCSRF(signingKey []byte, secureCookie bool, logger *slog.Logger) func(htt
 			token := readCSRFCookie(r)
 			if token == "" {
 				token = generateCSRFToken(signingKey)
-				setCSRFCookie(w, token, secureCookie)
+				setCSRFCookie(w, token)
 			}
 			if isStateChanging(r.Method) {
 				if !verifyCSRF(r, token, signingKey) {
@@ -105,15 +105,13 @@ func readCSRFCookie(r *http.Request) string {
 	return c.Value
 }
 
-func setCSRFCookie(w http.ResponseWriter, token string, secure bool) {
-	// gosec G124: secureフラグは呼び出し側から注入。開発時のみ false で運用する。
-	// HttpOnly=true, SameSite=Lax は常に設定済み。
-	c := &http.Cookie{ // #nosec G124 -- Secureは呼び出し側で切替
+func setCSRFCookie(w http.ResponseWriter, token string) {
+	c := &http.Cookie{
 		Name:     CSRFCookieName,
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   secure,
+		Secure:   true,
 		SameSite: http.SameSiteLaxMode,
 		Expires:  time.Now().Add(12 * time.Hour),
 	}

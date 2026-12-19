@@ -36,7 +36,7 @@ type CheckoutDeps struct {
 }
 
 // NewMux ルーターを構築します
-func NewMux(deps CheckoutDeps, csrfKey []byte, secureCookie bool, staticDir string) http.Handler {
+func NewMux(deps CheckoutDeps, csrfKey []byte, staticDir string) http.Handler {
 	mux := http.NewServeMux()
 	// ロードバランサ用の軽量ヘルスチェック（CSRF/DB非依存）
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -58,7 +58,7 @@ func NewMux(deps CheckoutDeps, csrfKey []byte, secureCookie bool, staticDir stri
 
 	// ミドルウェア: セキュリティヘッダ→CSRF→アクセスログ
 	stripeSrc := "https://js.stripe.com https://*.stripe.com"
-	protected := AccessLog(deps.Logger)(NewCSRF(csrfKey, secureCookie, deps.Logger)(SecurityHeaders(stripeSrc)(mux)))
+	protected := AccessLog(deps.Logger)(NewCSRF(csrfKey, deps.Logger)(SecurityHeaders(stripeSrc)(mux)))
 
 	// Webhook は CSRF/CSP なしで別ハンドラに割り当てる（署名検証で防御）
 	if deps.WebhookHandler != nil {

@@ -440,6 +440,7 @@ func TestLogin_FullFlow(t *testing.T) {
 	if len(rr.Result().Cookies()) == 0 {
 		t.Fatalf("session cookie未発行")
 	}
+	assertHardenedCookie(t, rr.Result().Cookies()[0])
 	// 誤った認証
 	rr2 := recordAndCall(deps.Login, newPOST(t, "/admin/login", "email=admin@example.com&password=wrong"))
 	if rr2.Code != 401 {
@@ -620,4 +621,30 @@ func TestRateLimiter_Allow(t *testing.T) {
 	if !rl.Allow("other") {
 		t.Fatalf("独立key")
 	}
+}
+
+func assertHardenedCookie(t *testing.T, c *http.Cookie) {
+	t.Helper()
+	if !c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("cookie %s: Secure=%v HttpOnly=%v SameSite=%v", c.Name, c.Secure, c.HttpOnly, c.SameSite)
+	}
+}
+
+func TestLogout_ExpiresSessionCookieWithSecureAttributes(t *testing.T) {
+	pool := requirePG(t)
+	q := sqlc.New(pool)
+	deps := &admin.Deps{
+		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Queries:  q,
+		Sessions: admin.NewPGSessionStore(q, idgen.NewDefault()),
+	}
+	rr := recordAndCall(deps.Logout, newPOST(t, "/admin/logout", ""))
+	if rr.Code != http.StatusSeeOther {
+		t.Fatalf("logout status=%d", rr.Code)
+	}
+	cookies := rr.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != admin.SessionCookieName || cookies[0].MaxAge >= 0 {
+		t.Fatalf("session cookieを失効させていない: %+v", cookies)
+	}
+	assertHardenedCookie(t, cookies[0])
 }

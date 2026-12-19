@@ -97,7 +97,7 @@ func newServer(t *testing.T, pool *pgxpool.Pool) (*httptest.Server, *stubStripe)
 		},
 	}
 	key := []byte("test-key-that-is-32-bytes-long!!01")
-	h := httpx.NewMux(deps, key, false /* insecureCookie */, "../../web/static")
+	h := httpx.NewMux(deps, key, "../../web/static")
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	return srv, sc
@@ -152,6 +152,15 @@ func TestGetIndex_HasCSRFAndPrice(t *testing.T) {
 	}
 	if resp.Header.Get("Content-Security-Policy") == "" {
 		t.Fatalf("CSPヘッダが無い")
+	}
+	var csrf *http.Cookie
+	for _, ck := range resp.Cookies() {
+		if ck.Name == httpx.CSRFCookieName {
+			csrf = ck
+		}
+	}
+	if csrf == nil || !csrf.Secure || !csrf.HttpOnly || csrf.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("CSRF cookieの属性が不足: %+v", csrf)
 	}
 }
 
@@ -286,7 +295,7 @@ func TestAdminLogin_FirstVisit_Succeeds(t *testing.T) {
 		PubKey: "pk_test_dummy", AdminMux: adminMux,
 	}
 	key := []byte("test-key-that-is-32-bytes-long!!01")
-	srv := httptest.NewServer(httpx.NewMux(deps, key, false, "../../web/static"))
+	srv := httptest.NewServer(httpx.NewMux(deps, key, "../../web/static"))
 	t.Cleanup(srv.Close)
 
 	c := newClient(t)

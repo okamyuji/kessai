@@ -40,7 +40,6 @@ type Deps struct {
 	LoginLimiter *RateLimiter // アカウント単位
 	IPLimiter    *RateLimiter // IP単位
 	SessionTTL   time.Duration
-	SecureCookie bool
 	// Breaker 管理画面のヘッダに出すStripe呼び出しのブレーカー状態
 	Breaker interface{ State() breaker.State }
 }
@@ -183,9 +182,9 @@ func (d *Deps) Logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(SessionCookieName); err == nil {
 		_ = d.Sessions.DestroySession(r.Context(), c.Value)
 	}
-	http.SetCookie(w, &http.Cookie{ // #nosec G124 -- SecureはCLI/環境で切替
+	http.SetCookie(w, &http.Cookie{
 		Name: SessionCookieName, Value: "", Path: "/", MaxAge: -1,
-		HttpOnly: true, Secure: d.SecureCookie, SameSite: http.SameSiteLaxMode,
+		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode,
 	})
 	http.Redirect(w, r, "/admin/login", http.StatusSeeOther)
 }
@@ -507,12 +506,12 @@ func (d *Deps) translateRefundError(w http.ResponseWriter, err error) {
 }
 
 func (d *Deps) setSessionCookie(w http.ResponseWriter, sid string) {
-	c := &http.Cookie{ // #nosec G124 -- SecureはCLI/環境で切替
+	c := &http.Cookie{
 		Name:     SessionCookieName,
 		Value:    sid,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   d.SecureCookie,
+		Secure:   true,
 		SameSite: http.SameSiteLaxMode,
 		Expires:  time.Now().Add(d.SessionTTL),
 	}
