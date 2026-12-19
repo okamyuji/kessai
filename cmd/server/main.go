@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -86,25 +87,9 @@ func main() {
 		lg.Error("初期管理者の作成に失敗", "err", err)
 	}
 
-	// Admin ハンドラ
-	adminDeps := &admin.Deps{
-		Logger: lg, Queries: q, Sessions: admin.NewPGSessionStore(q, idgen.NewDefault()),
-		IDs: idgen.NewDefault(), Stripe: sc, UseCase: uc, Store: store,
-		LoginLimiter: newLoginLimiter(),
-		IPLimiter:    newLoginIPLimiter(),
-		ProxyHops:    cfg.TrustedProxyHops,
-		Breaker:      br,
-		SessionTTL:   12 * time.Hour,
-	}
-	adminMux := newAdminMux(adminDeps, sseHub.Handler)
-
-	deps := httpx.CheckoutDeps{
-		Logger: lg, Queries: q, UseCase: uc, Stripe: sc, IDGen: idgen.NewDefault(),
-		PubKey: cfg.StripePublishableKey, StripeMock: cfg.StripeMockURL != "", Tokusho: tokusho,
-		WebhookHandler: webhookRecv, AdminMux: adminMux,
-		ProxyHops: cfg.TrustedProxyHops,
-	}
-	handler := newPublicHandler(deps, []byte(cfg.SessionSigningKey))
+	c := core{lg: lg, q: q, sc: sc, uc: uc, store: store, br: br}
+	adminMux := newAdminMux(newAdminDeps(cfg, c), sseHub.Handler)
+	handler := newPublicHandler(newCheckoutDeps(cfg, c, tokusho, webhookRecv, adminMux), []byte(cfg.SessionSigningKey))
 
 	// Outbox リレー・housekeeping を goroutine で起動
 	obxHandler := outboxhandler.New(q, uc, store, idgen.NewDefault(), lg)
@@ -194,6 +179,37 @@ func runMigrations(dsn string, lg interface {
 
 // migrateDSN pgx形式 postgres://... はそのままgolang-migrateのpostgresドライバでも動きます
 func migrateDSN(dsn string) string { return dsn }
+
+// core 管理画面と購入画面のハンドラが共有する依存
+type core struct {
+	lg    *slog.Logger
+	q     *sqlc.Queries
+	sc    stripeclient.Client
+	uc    *payment.UseCase
+	store payment.Store
+	br    *breaker.Breaker
+}
+
+func newAdminDeps(cfg config.Config, c core) *admin.Deps {
+	return &admin.Deps{
+		Logger: c.lg, Queries: c.q, Sessions: admin.NewPGSessionStore(c.q, idgen.NewDefault()),
+		IDs: idgen.NewDefault(), Stripe: c.sc, UseCase: c.uc, Store: c.store,
+		LoginLimiter: newLoginLimiter(),
+		IPLimiter:    newLoginIPLimiter(),
+		ProxyHops:    cfg.TrustedProxyHops,
+		Breaker:      c.br,
+		SessionTTL:   12 * time.Hour,
+	}
+}
+
+func newCheckoutDeps(cfg config.Config, c core, tokusho templates.TokushoSnapshot, webhook, adminMux http.Handler) httpx.CheckoutDeps {
+	return httpx.CheckoutDeps{
+		Logger: c.lg, Queries: c.q, UseCase: c.uc, Stripe: c.sc, IDGen: idgen.NewDefault(),
+		PubKey: cfg.StripePublishableKey, StripeMock: cfg.StripeMockURL != "", Tokusho: tokusho,
+		WebhookHandler: webhook, AdminMux: adminMux,
+		ProxyHops: cfg.TrustedProxyHops,
+	}
+}
 
 // newAdminMux /admin 配下のルートを返します。ログイン画面以外はすべて RequireAuth を通します。
 func newAdminMux(d *admin.Deps, events http.HandlerFunc) *http.ServeMux {
