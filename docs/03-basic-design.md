@@ -57,7 +57,8 @@ Stripeサンドボックス（Webhook はStripe CLIでローカル転送）
 | payment_intent.succeeded | Capture（`created`からの場合はAuthorizeSucceededとCaptureの連続適用） | 自動キャプチャ時はこのイベントのみが届きます |
 | payment_intent.payment_failed | AuthorizeFailed | 受信後にPaymentIntentをキャンセルします |
 | payment_intent.canceled | Cancel | 自社起点のキャンセル・失効の完了確認 |
-| charge.refunded | RefundPartial / RefundFull | 返金累計と取引金額の比較で判定します |
+
+返金は管理画面（FR-C2）からだけ行い、Stripeダッシュボードからの返金は対象外とします。そのため`charge.refunded`は購読しません。表にない種別のイベントが届いた場合は、遷移も記帳もせずにOutboxを完了し、Webhookの処理状態は`processed`になります。
 
 ### 2.2 Circuit Breakerの状態遷移（ADR-0010、NFR-2）
 
@@ -114,7 +115,7 @@ PaymentIntent作成を同期にするのは`client_secret`の返却がチェッ�
 
 `SELECT ... FOR UPDATE SKIP LOCKED`で`pending`かつ`next_attempt_at <= now()`のイベントを取得し、実行します。失敗時は`retry_count`をインクリメントし、`2^(retry_count-1)`分（1分、2分、4分、8分、16分）の指数バックオフで`next_attempt_at`を更新します。6回目の失敗で`failed`とし、管理画面に表示します（FR-C3）。初回を含む試行は最大6回で、再スケジュールは5回です（32分のバックオフには到達しません）。処理は消費側冪等（NFR-3）を前提とし、台帳記帳は決定的に導出した`transfer_id`と`UNIQUE(transfer_id, side)`制約への`ON CONFLICT DO NOTHING`で二重記帳を防ぎます（3章）。
 
-Webhookの順序逆転（例: `charge.refunded`が`payment_intent.succeeded`より先に処理される）で遷移テーブル違反になった場合、対象`payments`が非終端状態なら一時的な順序問題とみなして通常のリトライへ回し、終端状態なら恒久的な不正として`failed`に記録します。この判定規則により、順序逆転の自己回復と真の不正遷移の検出を両立します。
+Webhookの順序逆転で遷移テーブル違反になった場合、対象`payments`が非終端状態なら一時的な順序問題とみなして通常のリトライへ回し、終端状態なら恒久的な不正として`failed`に記録します。この判定規則により、順序逆転の自己回復と真の不正遷移の検出を両立します。
 
 ### 4.4 定期ジョブ（internal/housekeeping）
 
