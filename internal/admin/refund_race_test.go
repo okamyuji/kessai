@@ -4,51 +4,66 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/okamyuji/kessai/internal/platform/money"
 	"github.com/okamyuji/kessai/internal/platform/sqlc"
 )
 
-// beforeSecondQuery 2回目のクエリを送る直前にhookを1回だけ呼ぶ
-type beforeSecondQuery struct {
+// beforeNthQuery n回目のクエリを送る直前にhookを1回だけ呼ぶ
+type beforeNthQuery struct {
 	sqlc.DBTX
+	n     int
 	calls int
 	hook  func()
 }
 
-func (b *beforeSecondQuery) tick() {
+func (b *beforeNthQuery) tick() {
 	b.calls++
-	if b.calls == 2 {
+	if b.calls == b.n {
 		b.hook()
 	}
 }
 
-func (b *beforeSecondQuery) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+func (b *beforeNthQuery) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	b.tick()
 	return b.DBTX.Exec(ctx, sql, args...)
 }
 
-func (b *beforeSecondQuery) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+func (b *beforeNthQuery) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	b.tick()
 	return b.DBTX.Query(ctx, sql, args...)
 }
 
-func (b *beforeSecondQuery) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+func (b *beforeNthQuery) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	b.tick()
 	return b.DBTX.QueryRow(ctx, sql, args...)
 }
 
-// 同じ画面からの先行の返金が、後続の要求の読み取りの合間に確定しても、Stripeへ別の連番で送らないことを検証する
+// 同じ画面からの先行の返金が、後続の要求のどの読み取りの合間に確定しても、Stripeへ別の連番で送らないことを検証する
 func TestRefund_does_not_refund_twice_when_earlier_submit_commits_between_reads(t *testing.T) {
-	pool := requirePG(t)
+	for n := 2; n <= 4; n++ {
+		t.Run(strconv.Itoa(n)+"回目のクエリの前", func(t *testing.T) {
+			assertNoDoubleRefund(t, requirePG(t), n)
+		})
+	}
+}
+
+func assertNoDoubleRefund(t *testing.T, pool *pgxpool.Pool, n int) {
+	t.Helper()
 	ctx := context.Background()
 	paymentID, deps, _, stripe := setupCapturedPayment(t, ctx, pool)
 	racing := *deps
-	racing.Queries = sqlc.New(&beforeSecondQuery{DBTX: pool, hook: func() {
+	racing.Queries = sqlc.New(&beforeNthQuery{DBTX: pool, n: n, hook: func() {
+		// 後続の要求がStripeへ送った後の割り込みは、先行ではなく正当な2回目の返金になる
+		if len(stripe.seqs) > 0 {
+			return
+		}
 		if _, err := deps.ExecuteRefund(ctx, paymentID, money.MustNew(300), "先行", "admin-1"); err != nil {
 			t.Errorf("先行の返金: %v", err)
 		}
