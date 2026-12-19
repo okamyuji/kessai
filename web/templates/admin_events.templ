@@ -1,0 +1,40 @@
+package templates
+
+import (
+	"github.com/okamyuji/kessai/internal/platform/breaker"
+	"github.com/okamyuji/kessai/internal/platform/sqlc"
+)
+
+// EventLogPage イベントログ画面。SSEの通知を受けたadmin-events.jsが kessai:refresh を発火し、パネルが自分を取り直します。
+templ EventLogPage(br breaker.State, csrfToken string, webhooks []sqlc.WebhookEvent, outbox []sqlc.OutboxEvent) {
+	@AdminLayout("イベントログ", br, csrfToken) {
+		<script src="/static/admin-events.js" defer></script>
+		<h1 class="text-xl font-bold mb-4">イベントログ</h1>
+		@EventLogPanel(webhooks, outbox)
+	}
+}
+
+// EventLogRefresh htmxの再取得への応答。パネルに加えて、ヘッダのブレーカー表示をout-of-bandで差し替えます。
+templ EventLogRefresh(br breaker.State, webhooks []sqlc.WebhookEvent, outbox []sqlc.OutboxEvent) {
+	@EventLogPanel(webhooks, outbox)
+	<span id="breaker-badge" hx-swap-oob="true" class="ml-auto">
+		@BreakerBadge(br)
+	</span>
+}
+
+templ EventLogPanel(webhooks []sqlc.WebhookEvent, outbox []sqlc.OutboxEvent) {
+	<div id="event-log" hx-get="/admin/events" hx-trigger="kessai:refresh from:body" hx-swap="outerHTML">
+		@detailSection("Webhookイベント") {
+			<tr class="border-b border-slate-200 text-left text-slate-500"><th class="px-4 py-2">受信日時（JST）</th><th class="px-4 py-2">Stripeイベント</th><th class="px-4 py-2">種類</th><th class="px-4 py-2">処理状態</th></tr>
+			for _, w := range webhooks {
+				<tr class="border-b border-slate-100"><td class="px-4 py-2">{ jstTime(w.ReceivedAt) }</td><td class="px-4 py-2 font-mono text-xs">{ w.StripeEventID }</td><td class="px-4 py-2">{ w.EventType }</td><td class="px-4 py-2">{ WebhookStatusLabel(w.Status) }</td></tr>
+			}
+		}
+		@detailSection("Outboxイベント") {
+			<tr class="border-b border-slate-200 text-left text-slate-500"><th class="px-4 py-2">作成日時（JST）</th><th class="px-4 py-2">種類</th><th class="px-4 py-2 text-right">リトライ回数</th><th class="px-4 py-2">処理状態</th></tr>
+			for _, o := range outbox {
+				<tr class="border-b border-slate-100"><td class="px-4 py-2">{ jstTime(o.CreatedAt) }</td><td class="px-4 py-2">{ o.EventType }</td><td class="px-4 py-2 text-right">{ itoa(int64(o.RetryCount)) }</td><td class="px-4 py-2">@outboxStatus(o)</td></tr>
+			}
+		}
+	</div>
+}

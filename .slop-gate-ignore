@@ -13,3 +13,4 @@ web/templates/checkout_templ.go
 web/templates/layout_templ.go
 web/templates/admin_templ.go
 web/templates/admin_detail_templ.go
+web/templates/admin_events_templ.go
