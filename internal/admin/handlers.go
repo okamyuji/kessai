@@ -316,6 +316,9 @@ func (d *Deps) ExecuteCapture(ctx context.Context, paymentID, adminID string) (*
 	if err != nil {
 		return nil, err
 	}
+	// Stripeへ送った後にブラウザが切れても、Stripeの応答を受けてDBへ記録し終えるまで続ける。
+	// 待ち時間の上限はstripe-goのHTTPタイムアウト（80秒）に任せる
+	ctx = context.WithoutCancel(ctx)
 	intent, err := d.Stripe.CapturePaymentIntent(ctx, stripeclient.CaptureRequest{
 		IdempotencyMaster: paymentID,
 		PaymentIntentID:   *pay.StripePaymentIntentID,
@@ -324,8 +327,6 @@ func (d *Deps) ExecuteCapture(ctx context.Context, paymentID, adminID string) (*
 	if err != nil {
 		return nil, err
 	}
-	// Stripe側は確定済みなので、ブラウザが切断してもDBへの記録を最後まで行う
-	ctx = context.WithoutCancel(ctx)
 	tx, err := d.Store.StartTx(ctx)
 	if err != nil {
 		return nil, err
@@ -393,6 +394,9 @@ func (d *Deps) ExecuteRefund(ctx context.Context, paymentID string, amount money
 	if err != nil {
 		return nil, err
 	}
+	// Stripeへ送った後にブラウザが切れても、Stripeの応答を受けてDBへ記録し終えるまで続ける。
+	// 待ち時間の上限はstripe-goのHTTPタイムアウト（80秒）に任せる
+	ctx = context.WithoutCancel(ctx)
 	rf, err := d.Stripe.Refund(ctx, stripeclient.RefundRequest{
 		IdempotencyMaster: paymentID,
 		PaymentIntentID:   *pay.StripePaymentIntentID,
@@ -403,8 +407,7 @@ func (d *Deps) ExecuteRefund(ctx context.Context, paymentID string, amount money
 	if err != nil {
 		return nil, err
 	}
-	// Stripe側は確定済みなので、ブラウザが切断してもDBへの記録を最後まで行う
-	return d.applyRefundTx(context.WithoutCancel(ctx), paymentID, adminID, reason, amount, refundSeq, rf.ID)
+	return d.applyRefundTx(ctx, paymentID, adminID, reason, amount, refundSeq, rf.ID)
 }
 
 // applyRefundTx 返金のDB反映。refunded_jpy加算・状態遷移・台帳記帳・監査ログを同一トランザクションで行う

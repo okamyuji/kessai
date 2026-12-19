@@ -3,6 +3,7 @@ package admin_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"log/slog"
@@ -81,6 +82,15 @@ type stubStripeRefund struct {
 	captures []stripeclient.CaptureRequest
 	// afterSuccess Stripe成功を返す直前に呼ぶ（ブラウザ切断の再現用）
 	afterSuccess func()
+	// during Stripeの呼び出し中に呼ぶ。そのあと渡されたctxが取り消されていれば、stripe-goと同じくctxのエラーを返す
+	during func()
+}
+
+func (s *stubStripeRefund) inFlight(ctx context.Context) error {
+	if s.during != nil {
+		s.during()
+	}
+	return ctx.Err()
 }
 
 func (s *stubStripeRefund) succeeded() {
@@ -95,18 +105,24 @@ func (*stubStripeRefund) CreatePaymentIntent(context.Context, stripeclient.Creat
 func (*stubStripeRefund) RetrievePaymentIntent(context.Context, string) (*stripeclient.Intent, error) {
 	return nil, nil
 }
-func (s *stubStripeRefund) CapturePaymentIntent(_ context.Context, req stripeclient.CaptureRequest) (*stripeclient.Intent, error) {
+func (s *stubStripeRefund) CapturePaymentIntent(ctx context.Context, req stripeclient.CaptureRequest) (*stripeclient.Intent, error) {
 	s.captures = append(s.captures, req)
 	if s.err != nil {
 		return nil, s.err
 	}
+	if err := s.inFlight(ctx); err != nil {
+		return nil, err
+	}
 	s.succeeded()
 	return &stripeclient.Intent{ID: req.PaymentIntentID, Status: "succeeded", AmountJPY: req.Amount.Int64()}, nil
 }
-func (s *stubStripeRefund) Refund(_ context.Context, req stripeclient.RefundRequest) (*stripeclient.Refund, error) {
+func (s *stubStripeRefund) Refund(ctx context.Context, req stripeclient.RefundRequest) (*stripeclient.Refund, error) {
 	s.seqs = append(s.seqs, req.RefundSeq)
 	if s.err != nil {
 		return nil, s.err
+	}
+	if err := s.inFlight(ctx); err != nil {
+		return nil, err
 	}
 	s.succeeded()
 	return &stripeclient.Refund{ID: "re_" + req.IdempotencyMaster, Status: "succeeded", AmountJPY: req.Amount.Int64(), PaymentIntentID: req.PaymentIntentID}, nil
@@ -791,5 +807,76 @@ func TestExecuteRefund_OverRemainingAfterPartialRefund(t *testing.T) {
 	}
 	if _, err := deps.ExecuteRefund(ctx, paymentID, money.MustNew(600), "残額ちょうど", "admin-1"); err != nil {
 		t.Fatalf("残額ちょうどの返金: %v", err)
+	}
+}
+
+// TestExecuteRefund_RecordsEvenIfClientDisconnectsDuringStripe Stripeの呼び出し中に要求が取り消されても、返金をStripeへ送り切ってDBへ記録することを検証する
+func TestExecuteRefund_RecordsEvenIfClientDisconnectsDuringStripe(t *testing.T) {
+	pool := requirePG(t)
+	paymentID, deps, _, stripe := setupCapturedPayment(t, context.Background(), pool)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stripe.during = cancel
+
+	if _, err := deps.ExecuteRefund(ctx, paymentID, money.MustNew(300), "切断", "admin-1"); err != nil {
+		t.Fatalf("refund: %v", err)
+	}
+	pay, err := sqlc.New(pool).GetPayment(context.Background(), paymentID)
+	if err != nil {
+		t.Fatalf("GetPayment: %v", err)
+	}
+	if pay.RefundedJpy != 300 {
+		t.Fatalf("DBに返金が記録されていない: refunded=%d", pay.RefundedJpy)
+	}
+}
+
+// TestExecuteCapture_RecordsEvenIfClientDisconnectsDuringStripe Stripeの呼び出し中に要求が取り消されても、キャプチャをDBへ記録することを検証する
+func TestExecuteCapture_RecordsEvenIfClientDisconnectsDuringStripe(t *testing.T) {
+	pool := requirePG(t)
+	paymentID, deps, _, stripe := setupPaymentInState(t, context.Background(), pool, "authorized")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stripe.during = cancel
+
+	if _, err := deps.ExecuteCapture(ctx, paymentID, "admin-1"); err != nil {
+		t.Fatalf("capture: %v", err)
+	}
+	pay, err := sqlc.New(pool).GetPayment(context.Background(), paymentID)
+	if err != nil {
+		t.Fatalf("GetPayment: %v", err)
+	}
+	if pay.State != sqlc.PaymentStateCaptured {
+		t.Fatalf("DBにキャプチャが記録されていない: state=%s", pay.State)
+	}
+}
+
+// TestLogin_IPRateLimit_KeysOnProxyAppendedIP ログインのIP制限が、利用者の書けるX-Forwarded-Forの先頭や接続ごとのポートでなく、プロキシが足した末尾のIPで数えることを検証する
+func TestLogin_IPRateLimit_KeysOnProxyAppendedIP(t *testing.T) {
+	pool := requirePG(t)
+	q := sqlc.New(pool)
+	deps := &admin.Deps{
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Queries: q, Sessions: admin.NewPGSessionStore(q, idgen.NewDefault()),
+		IDs:          idgen.NewDefault(),
+		LoginLimiter: admin.NewRateLimiter(time.Minute, 100),
+		IPLimiter:    admin.NewRateLimiter(time.Minute, 3),
+		SessionTTL:   time.Hour,
+	}
+	login := func(i int, proxyIP string) int {
+		r := newPOST(t, "/admin/login", fmt.Sprintf("email=ip%d@example.com&password=x", i))
+		r.RemoteAddr = fmt.Sprintf("10.0.0.5:%d", 40000+i)
+		r.Header.Set("X-Forwarded-For", fmt.Sprintf("203.0.113.%d, %s", i, proxyIP))
+		return recordAndCall(deps.Login, r).Code
+	}
+	for i := range 3 {
+		if code := login(i, "198.51.100.7"); code == http.StatusTooManyRequests {
+			t.Fatalf("%d回目で429になった", i+1)
+		}
+	}
+	if code := login(3, "198.51.100.7"); code != http.StatusTooManyRequests {
+		t.Fatalf("同じ送信元の4回目が429でない: %d", code)
+	}
+	if code := login(4, "198.51.100.8"); code == http.StatusTooManyRequests {
+		t.Fatalf("別の送信元まで429になった")
 	}
 }

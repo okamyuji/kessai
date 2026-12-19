@@ -34,3 +34,15 @@ func TestClientIP(t *testing.T) {
 		})
 	}
 }
+
+// X-Forwarded-Forが複数行で届いても、最後の行の末尾（プロキシが足した値）を使う
+func TestClientIP_MultipleXFFLines(t *testing.T) {
+	t.Parallel()
+	r := httptest.NewRequest("GET", "/", nil)
+	r.RemoteAddr = "10.0.0.5:80"
+	r.Header.Add("X-Forwarded-For", "203.0.113.99")
+	r.Header.Add("X-Forwarded-For", "198.51.100.7")
+	if got := httpxproto.ClientIP(r); got != "198.51.100.7" {
+		t.Fatalf("ClientIP=%q want 198.51.100.7", got)
+	}
+}

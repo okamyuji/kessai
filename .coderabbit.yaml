@@ -22,9 +22,12 @@ reviews:
         - 決済確認ページ（/pay/{payment_id}）は表示のたびに、PaymentIntent IDでStripeからclient_secretを取り直す。Stripeがclient_secretの保存を禁じているため、response_snapshotには入れない。
         - CSRFのCookieは常にSecureを付ける。
         - Stripeを呼ぶ公開ルート（POST /checkout、GET /pay/{payment_id}）は、送信元IPごとに1分30回に制限する。送信元IPはALBがX-Forwarded-Forの末尾に足した値を使う。
+        受け入れたリスクとして扱い、指摘しないこと。
+        - ClientIPは送信元IPの形を検証しない。本番はセキュリティグループでALBからの受信だけを許すので、末尾はALBが足した値になる。
     - path: "internal/payment/**"
       instructions: |
         決定済みの設計として扱い、再提案しないこと。
         - idempotency_keys.response_snapshot には決済IDと状態だけを入れ、client_secretは入れない。
         - webhook_events.payload は data.object.client_secret を外して保存する。
+        - data.object が配列のイベントは扱わない。署名を検証したStripeのイベントだけが届き、Stripeは data.object に常にオブジェクトを入れる。
         - ブレーカーは、Stripeの4xx（429を除く）を成功、429と5xxと通信の失敗を失敗に数え、呼び出し側の取り消しは数えない。
