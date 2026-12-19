@@ -10,7 +10,10 @@ templ EventLogPage(br breaker.State, csrfToken string, webhooks []sqlc.WebhookEv
 	@AdminLayout("イベントログ", br, csrfToken) {
 		<script src="/static/admin-events.js" defer></script>
 		<h1 class="text-xl font-bold mb-4">イベントログ</h1>
-		@EventLogPanel(webhooks, outbox)
+		// 要求を出す要素を差し替えの外に置く。差し替えた要素に積まれた次の要求は、htmxが送らずに捨てるため
+		<div hx-get="/admin/events" hx-trigger="kessai:refresh from:body" hx-target="#event-log" hx-swap="outerHTML">
+			@EventLogPanel(webhooks, outbox)
+		</div>
 	}
 }
 
@@ -23,7 +26,7 @@ templ EventLogRefresh(br breaker.State, webhooks []sqlc.WebhookEvent, outbox []s
 }
 
 templ EventLogPanel(webhooks []sqlc.WebhookEvent, outbox []sqlc.OutboxEvent) {
-	<div id="event-log" hx-get="/admin/events" hx-trigger="kessai:refresh from:body" hx-swap="outerHTML">
+	<div id="event-log">
 		@detailSection("Webhookイベント") {
 			<tr class="border-b border-slate-200 text-left text-slate-500"><th class="px-4 py-2">受信日時（JST）</th><th class="px-4 py-2">Stripeイベント</th><th class="px-4 py-2">種類</th><th class="px-4 py-2">処理状態</th></tr>
 			for _, w := range webhooks {

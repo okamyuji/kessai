@@ -56,8 +56,9 @@ func UserIDFromContext(ctx context.Context) string {
 }
 
 // redirectToLogin htmxの要求はXHRが303を追ってログイン画面を取り込むだけで画面が変わらないので、HX-Redirectでページごと移す。
+// 履歴の復元はHX-Redirectを読まず2xxと3xxだけを差し替えるので、303のままログイン画面を返す。
 func redirectToLogin(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("HX-Request") == "true" {
+	if isHTMX(r) {
 		w.Header().Set("HX-Redirect", "/admin/login")
 		w.WriteHeader(http.StatusUnauthorized)
 		return
@@ -68,6 +69,8 @@ func redirectToLogin(w http.ResponseWriter, r *http.Request) {
 // RequireAuth セッションを検証し、未認証は /admin/login にリダイレクトします
 func (d *Deps) RequireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// ログアウト後の「戻る」で、ブラウザのキャッシュから決済の画面を出さない
+		w.Header().Set("Cache-Control", "no-store")
 		c, err := r.Cookie(SessionCookieName)
 		if err != nil {
 			redirectToLogin(w, r)

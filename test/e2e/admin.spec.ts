@@ -38,7 +38,7 @@ test.describe("admin console", () => {
     await page.getByLabel("状態").selectOption("captured");
     await page.getByRole("button", { name: "絞り込む" }).click();
     await expect(page).toHaveURL(/state=captured/);
-    // 一覧の写しをタブに残さないので、ログアウト後に戻るボタンで決済の情報が見えない
+    // 一覧の写しをタブのsessionStorageに残さない
     expect(await page.evaluate(() => sessionStorage.getItem("htmx-history-cache"))).toBeNull();
     await expect(page.getByRole("link", { name: authorizedID })).toHaveCount(0);
     await page.getByRole("link", { name: capturedID }).click();
@@ -110,14 +110,42 @@ test.describe("admin console", () => {
     }
   });
 
+  test("再読み込みの最中に届いた通知も取りこぼさない", async () => {
+    test.skip(!webhookSecret, "KESSAI_WEBHOOK_SECRET が未設定");
+    await page.goto("/admin/events");
+    // 最初の再読み込みの応答（受信直後の内容）を3秒遅らせ、その間にOutboxの処理の通知を届かせる
+    let delayed = false;
+    await page.route("**/admin/events", async (route) => {
+      if (delayed || route.request().headers()["hx-request"] !== "true") return route.continue();
+      delayed = true;
+      const response = await route.fetch();
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      await route.fulfill({ response });
+    });
+    const eventID = await sendWebhook(page);
+    const row = page.getByRole("row", { name: new RegExp(eventID) });
+    await expect(row).toContainText("処理済み", { timeout: 15_000 });
+    await page.unroute("**/admin/events");
+  });
+
   // セッションを消すので最後に置く
   test("セッションが切れた後の操作は、ログイン画面へ移す", async () => {
     await page.goto(`/admin/payments/${capturedID}`);
-    await page.context().clearCookies({ name: "kessai_admin_sid" });
+    // タブを一晩開いたままにすると、セッションとCSRFのCookieがどちらも切れている
+    await page.context().clearCookies();
     await page.getByLabel("返金額（円）").fill("100");
     await page.getByRole("button", { name: "返金する" }).click();
     await page.locator("#refund-dialog").getByRole("button", { name: "実行する" }).click();
     await expect(page).toHaveURL(/\/admin\/login$/);
+  });
+
+  test("ログアウトした後に戻るを押しても、決済の画面は出ない", async () => {
+    await login(page);
+    await page.goto(`/admin/payments/${capturedID}`);
+    await page.getByRole("button", { name: "ログアウト" }).click();
+    await expect(page.getByRole("heading", { name: "管理者ログイン" })).toBeVisible();
+    await page.goBack();
+    await expect(page.getByText(capturedID)).toHaveCount(0);
   });
 });
 

@@ -78,6 +78,10 @@ func NewCSRF(signingKey []byte, secureCookie bool, logger *slog.Logger) func(htt
 			}
 			if isStateChanging(r.Method) {
 				if !verifyCSRF(r, token, signingKey) {
+					// Cookieが切れた画面は古いトークンを送り続けるので、htmxに再読み込みさせて新しいトークンを渡す
+					if r.Header.Get("HX-Request") == "true" {
+						w.Header().Set("HX-Refresh", "true")
+					}
 					problem.Unauthorized("CSRFトークン不一致").Write(w, logger)
 					return
 				}
