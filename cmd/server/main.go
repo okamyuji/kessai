@@ -132,23 +132,37 @@ func main() {
 	// 起動
 	shutdownCh := make(chan os.Signal, 1)
 	signal.Notify(shutdownCh, os.Interrupt, syscall.SIGTERM)
+	lg.Info("listen", "addr", cfg.HTTPAddr)
+	if !serve(srv, lg, shutdownCh, bgCancel) {
+		os.Exit(1)
+	}
+}
+
+// serve 停止の合図か待ち受けの失敗まで待ち、裏の処理を止めてからグレースフルに停止します。
+// 待ち受けに失敗したときはfalseを返し、呼び出し側が0以外で終了できるようにします。
+func serve(srv *http.Server, lg *slog.Logger, shutdownCh <-chan os.Signal, stopBackground func()) bool {
+	listenFailed := make(chan struct{})
 	go func() {
-		lg.Info("listen", "addr", cfg.HTTPAddr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			lg.Error("listen失敗", "err", err)
-			shutdownCh <- syscall.SIGTERM
+			close(listenFailed)
 		}
 	}()
-	<-shutdownCh
+	ok := true
+	select {
+	case <-shutdownCh:
+	case <-listenFailed:
+		ok = false
+	}
 
-	// グレースフルシャットダウン
-	bgCancel()
+	stopBackground()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
 		lg.Error("shutdown失敗", "err", err)
 	}
 	lg.Info("stopped")
+	return ok
 }
 
 // runMigrations db/migrations をfile://で適用します。冪等（既適用ならNoChange）。

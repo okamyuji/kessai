@@ -22,10 +22,10 @@ import (
 	"github.com/okamyuji/kessai/internal/platform/sqlc"
 )
 
-// EnsureInitialAdmin 初期管理者を作成します（FR-D3）。emailとpasswordの両方が設定され、
-// 該当メールのadmin_users行が存在しない場合にのみ作成します。既存なら何もしません。
+// EnsureInitialAdmin 初期管理者を作成します（FR-D3）。該当メールのadmin_users行が存在しない場合にのみ作成し、
+// 既存なら何もしません。行が無くpasswordも空なら、誰もログインできないのでエラーにします。
 func EnsureInitialAdmin(ctx context.Context, q *sqlc.Queries, ids idgen.Generator, email, password string) error {
-	if email == "" || password == "" {
+	if email == "" {
 		return nil
 	}
 	if _, err := q.GetAdminUserByEmail(ctx, email); err == nil {
@@ -33,13 +33,17 @@ func EnsureInitialAdmin(ctx context.Context, q *sqlc.Queries, ids idgen.Generato
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("admin: GetAdminUserByEmail: %w", err)
 	}
+	if password == "" {
+		return errors.New("admin: 管理者がいないのにADMIN_INITIAL_PASSWORDが未設定")
+	}
 	hash, err := HashPassword(password, DefaultArgon2Params())
 	if err != nil {
 		return fmt.Errorf("admin: HashPassword: %w", err)
 	}
+	// ON CONFLICT DO NOTHINGで0行なら、同時に起動した別のタスクが先に作った
 	if _, err := q.CreateAdminUser(ctx, sqlc.CreateAdminUserParams{
 		ID: ids.New(), Email: email, PasswordHash: hash,
-	}); err != nil {
+	}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("admin: CreateAdminUser: %w", err)
 	}
 	return nil

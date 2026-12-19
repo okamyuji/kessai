@@ -89,7 +89,7 @@ Stripeサンドボックス（Webhook はStripe CLIでローカル転送）
 
 一覧検索（FR-C1、NFR-4）のために`payments(state, created_at)`、`payment_transitions(payment_id, created_at)`、`outbox_events(status, next_attempt_at)`、`webhook_events(received_at)`へインデックスを張ります。性能はシード1万件で実測します（7章）。
 
-初期管理者は起動時に環境変数`ADMIN_EMAIL`と`ADMIN_INITIAL_PASSWORD`が設定されており該当メールの`admin_users`行が存在しない場合にのみ作成します。作成に失敗したときは起動を止め、再起動で作成をやり直します。作成後は環境変数を削除できます（FR-D3）。
+初期管理者は起動時に`ADMIN_EMAIL`の`admin_users`行が存在しない場合にだけ`ADMIN_INITIAL_PASSWORD`で作成します。行が無いのにパスワードが未設定のときと作成に失敗したときは、起動を止めて再起動で作成をやり直す仕組みです。複数のタスクが同時に作っても一意制約で1行になるので、どのタスクも起動できます。作成後は`ADMIN_INITIAL_PASSWORD`を削除してかまいません（FR-D3）。
 
 ## 4. 処理フロー
 

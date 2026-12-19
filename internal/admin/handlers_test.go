@@ -521,6 +521,41 @@ func TestEnsureInitialAdmin_CreatesOnceAndIdempotent(t *testing.T) {
 	}
 }
 
+// 複数のタスクが同時に起動して同じ初期管理者を作っても、負けた側をエラーにしない
+func TestEnsureInitialAdmin_ConcurrentStartsAllSucceed(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	q := sqlc.New(pool)
+	for round := range 5 {
+		email := fmt.Sprintf("race%d@example.com", round)
+		errs := make(chan error, 2)
+		for range 2 {
+			go func() { errs <- admin.EnsureInitialAdmin(ctx, q, idgen.NewDefault(), email, "Boot-secret1") }()
+		}
+		for range 2 {
+			if err := <-errs; err != nil {
+				t.Fatalf("round %d: %v", round, err)
+			}
+		}
+	}
+}
+
+// 管理者がおらず初期パスワードも無ければ、誰もログインできないまま動かないようエラーにする
+func TestEnsureInitialAdmin_FailsWhenNoAdminAndNoPassword(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	q := sqlc.New(pool)
+	if err := admin.EnsureInitialAdmin(ctx, q, idgen.NewDefault(), "nobody@example.com", ""); err == nil {
+		t.Fatal("管理者もパスワードも無いのにエラーにならない")
+	}
+	if err := admin.EnsureInitialAdmin(ctx, q, idgen.NewDefault(), "nobody@example.com", "Boot-secret1"); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := admin.EnsureInitialAdmin(ctx, q, idgen.NewDefault(), "nobody@example.com", ""); err != nil {
+		t.Fatalf("作成済みならパスワードを外してもよい: %v", err)
+	}
+}
+
 // TestLogin_RateLimit_429Problem レート制限超過時にHTTP 429とProblem本文のstatusが一致することを検証する
 func TestLogin_RateLimit_429Problem(t *testing.T) {
 	pool := requirePG(t)
