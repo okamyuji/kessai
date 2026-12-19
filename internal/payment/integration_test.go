@@ -5,6 +5,7 @@ package payment_test
 
 import (
 	"context"
+	"errors"
 	"log"
 	"os"
 	"testing"
@@ -150,6 +151,27 @@ func TestIntegration_StartCheckout_IdempotencyConflict(t *testing.T) {
 	})
 	if err != payment.ErrIdempotencyConflict {
 		t.Fatalf("err=%v want ErrIdempotencyConflict", err)
+	}
+}
+
+// Stripe呼び出しが失敗すると予約したキーに応答が残らず、同じキーの再送はStripeを呼ばずにInProgressになる
+func TestIntegration_StartCheckout_RetryAfterStripeFailureIsInProgress(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	productID, key := setupProduct(t, ctx, pool)
+	stripe := &intentStub{err: errors.New("stripe down")}
+	uc := payment.NewUseCase(payment.NewPGStore(pool, sqlc.New(pool)), stripe, idgen.NewDefault(), "manual", time.Hour)
+	req := payment.StartCheckoutRequest{IdempotencyKey: key, ProductID: productID, Amount: money.MustNew(1000)}
+
+	if _, err := uc.StartCheckout(ctx, req); err == nil {
+		t.Fatal("初回はStripeの失敗を返すはず")
+	}
+	stripe.err = nil
+	if _, err := uc.StartCheckout(ctx, req); !errors.Is(err, payment.ErrIdempotencyInProgress) {
+		t.Fatalf("再送 err=%v want ErrIdempotencyInProgress", err)
+	}
+	if stripe.callCount != 1 {
+		t.Fatalf("Stripe呼び出し数=%d want 1", stripe.callCount)
 	}
 }
 
