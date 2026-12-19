@@ -98,7 +98,7 @@ func main() {
 	adminMux := newAdminMux(adminDeps, sseHub.Handler)
 
 	deps := httpx.CheckoutDeps{
-		Logger: lg, Queries: q, UseCase: uc, IDGen: idgen.NewDefault(),
+		Logger: lg, Queries: q, UseCase: uc, Stripe: sc, IDGen: idgen.NewDefault(),
 		PubKey: cfg.StripePublishableKey, StripeMock: cfg.StripeMockURL != "", Tokusho: tokusho,
 		WebhookHandler: webhookRecv, AdminMux: adminMux,
 	}

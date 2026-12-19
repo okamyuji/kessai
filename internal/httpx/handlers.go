@@ -2,7 +2,6 @@ package httpx
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -22,9 +21,11 @@ import (
 
 // CheckoutDeps CheckoutHandlerが必要とする依存
 type CheckoutDeps struct {
-	Logger     *slog.Logger
-	Queries    *sqlc.Queries
-	UseCase    *payment.UseCase
+	Logger  *slog.Logger
+	Queries *sqlc.Queries
+	UseCase *payment.UseCase
+	// Stripe 決済確認ページのclient_secretを取り直すために使う
+	Stripe     stripeclient.Client
 	IDGen      idgen.Generator
 	PubKey     string
 	StripeMock bool
@@ -177,7 +178,7 @@ func completeHandler(deps CheckoutDeps) http.HandlerFunc {
 }
 
 // loadPaymentForConfirm 決済IDから client_secret と商品ビューを取り出します。
-// 冪等性キーの response_snapshot に保存した client_secret（payment.persistCheckoutResultで書き込む）を復元します。
+// client_secretは保存していないので、決済に記録したPaymentIntent IDでStripeから取り直します。
 func loadPaymentForConfirm(ctx context.Context, deps CheckoutDeps, paymentID string) (string, templates.ProductView, error) {
 	if paymentID == "" {
 		return "", templates.ProductView{}, errors.New("payment_id必須")
@@ -206,17 +207,14 @@ func loadPaymentForConfirm(ctx context.Context, deps CheckoutDeps, paymentID str
 		}
 		return "", view, fmt.Errorf("get idempotency response: %w", err)
 	}
-	if idem.ResponseSnapshot == nil {
+	if idem.ResponseSnapshot == nil || pay.StripePaymentIntentID == nil {
 		return "", view, errors.New("PaymentIntent未生成")
 	}
-	var checkout payment.StartCheckoutResult
-	if err := json.Unmarshal(idem.ResponseSnapshot, &checkout); err != nil {
-		return "", view, fmt.Errorf("decode checkout response: %w", err)
+	intent, err := deps.Stripe.RetrievePaymentIntent(ctx, *pay.StripePaymentIntentID)
+	if err != nil {
+		return "", view, err
 	}
-	if checkout.ClientSecret == "" {
-		return "", view, errors.New("client_secret未保存")
-	}
-	return checkout.ClientSecret, view, nil
+	return intent.ClientSecret, view, nil
 }
 
 // translatePaymentError payment/usecase の型エラーをRFC 9457へ変換

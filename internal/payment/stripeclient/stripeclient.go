@@ -21,6 +21,8 @@ import (
 type Client interface {
 	CreatePaymentIntent(ctx context.Context, req CreateIntentRequest) (*Intent, error)
 	CapturePaymentIntent(ctx context.Context, req CaptureRequest) (*Intent, error)
+	// RetrievePaymentIntent 保存しないclient_secretを、表示のたびにStripeから取り直します
+	RetrievePaymentIntent(ctx context.Context, id string) (*Intent, error)
 	Refund(ctx context.Context, req RefundRequest) (*Refund, error)
 }
 
@@ -130,6 +132,20 @@ func (c *realClient) CapturePaymentIntent(ctx context.Context, req CaptureReques
 	if err != nil {
 		permit.Failure()
 		return nil, fmt.Errorf("stripeclient: Capture失敗: %w", err)
+	}
+	permit.Success()
+	return intentFromStripe(pi), nil
+}
+
+func (c *realClient) RetrievePaymentIntent(ctx context.Context, id string) (*Intent, error) {
+	permit, err := c.br.Allow()
+	if err != nil {
+		return nil, ErrPSPUnavailable
+	}
+	pi, err := c.api.V1PaymentIntents.Retrieve(ctx, id, nil)
+	if err != nil {
+		permit.Failure()
+		return nil, fmt.Errorf("stripeclient: PaymentIntent取得失敗: %w", err)
 	}
 	permit.Success()
 	return intentFromStripe(pi), nil

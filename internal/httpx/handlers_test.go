@@ -60,7 +60,19 @@ func requirePG(t *testing.T) *pgxpool.Pool {
 	return sharedPG.Pool()
 }
 
-type stubStripe struct{ callCount int }
+type stubStripe struct {
+	callCount     int
+	retrieveCalls int
+	retrieveErr   error
+}
+
+func (s *stubStripe) RetrievePaymentIntent(_ context.Context, id string) (*stripeclient.Intent, error) {
+	s.retrieveCalls++
+	if s.retrieveErr != nil {
+		return nil, s.retrieveErr
+	}
+	return &stripeclient.Intent{ID: id, ClientSecret: "cs_retrieved_" + id, Status: "requires_payment_method"}, nil
+}
 
 func (s *stubStripe) CreatePaymentIntent(_ context.Context, req stripeclient.CreateIntentRequest) (*stripeclient.Intent, error) {
 	s.callCount++
@@ -88,6 +100,7 @@ func newServer(t *testing.T, pool *pgxpool.Pool) (*httptest.Server, *stubStripe)
 		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Queries: q,
 		UseCase: uc,
+		Stripe:  sc,
 		IDGen:   idgen.NewDefault(),
 		PubKey:  "pk_test_dummy",
 		Tokusho: templates.TokushoSnapshot{
@@ -425,23 +438,7 @@ func TestGetConfirm_ShowsPaymentIntentAndCSP(t *testing.T) {
 	productID := seedProduct(t, context.Background(), pool)
 	srv, _ := newServer(t, pool)
 	c := newClient(t)
-	// 決済作成
-	getResp, err := c.Get(srv.URL + "/")
-	if err != nil {
-		t.Fatalf("GET /: %v", err)
-	}
-	defer func() { _ = getResp.Body.Close() }()
-	body, _ := io.ReadAll(getResp.Body)
-	token := extractCSRFToken(string(body))
-	form := url.Values{"product_id": {productID}, "idempotency_key": {extractIdempotencyKey(string(body))}, httpxproto.CSRFFormField: {token}}
-	req, _ := http.NewRequest("POST", srv.URL+"/checkout", strings.NewReader(form.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	postResp, err := c.Do(req)
-	if err != nil {
-		t.Fatalf("POST: %v", err)
-	}
-	defer func() { _ = postResp.Body.Close() }()
-	loc := postResp.Header.Get("Location")
+	loc := createPaymentViaCheckout(t, c, srv.URL, productID)
 
 	confResp, err := c.Get(srv.URL + loc)
 	if err != nil {
@@ -456,11 +453,71 @@ func TestGetConfirm_ShowsPaymentIntentAndCSP(t *testing.T) {
 	if !strings.Contains(s, "id=\"payment-element\"") {
 		t.Fatalf("confirm ページに payment-element が無い: %q", s[:min(400, len(s))])
 	}
-	if !strings.Contains(s, "data-client-secret=\"cs_") {
+	if !strings.Contains(s, "data-client-secret=\"cs_retrieved_pi_") {
 		t.Fatalf("confirm ページにStripeのclient_secretが無い: %q", s[:min(1000, len(s))])
 	}
 	if confResp.Header.Get("Content-Security-Policy") == "" {
 		t.Fatalf("confirm ページに CSPが無い")
+	}
+}
+
+// createPaymentViaCheckout トップページのフォームで決済を作り、/pay/{id} のパスを返す
+func createPaymentViaCheckout(t *testing.T, c *http.Client, base, productID string) string {
+	t.Helper()
+	getResp, err := c.Get(base + "/")
+	if err != nil {
+		t.Fatalf("GET /: %v", err)
+	}
+	defer func() { _ = getResp.Body.Close() }()
+	body, _ := io.ReadAll(getResp.Body)
+	form := url.Values{"product_id": {productID}, "idempotency_key": {extractIdempotencyKey(string(body))}, httpxproto.CSRFFormField: {extractCSRFToken(string(body))}}
+	req, _ := http.NewRequest("POST", base+"/checkout", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	postResp, err := c.Do(req)
+	if err != nil {
+		t.Fatalf("POST: %v", err)
+	}
+	defer func() { _ = postResp.Body.Close() }()
+	return postResp.Header.Get("Location")
+}
+
+func TestGetConfirm_PSPUnavailable_503(t *testing.T) {
+	pool := requirePG(t)
+	productID := seedProduct(t, context.Background(), pool)
+	srv, sc := newServer(t, pool)
+	c := newClient(t)
+	loc := createPaymentViaCheckout(t, c, srv.URL, productID)
+
+	sc.retrieveErr = stripeclient.ErrPSPUnavailable
+	resp, err := c.Get(srv.URL + loc)
+	if err != nil {
+		t.Fatalf("GET confirm: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(body), "/problems/psp-unavailable") {
+		t.Fatalf("status=%d body=%s", resp.StatusCode, body)
+	}
+}
+
+// PaymentIntent IDの保存後にスナップショットの保存が失敗した決済は、確認ページを出さない
+func TestGetConfirm_SnapshotMissing_DoesNotRetrieveFromStripe(t *testing.T) {
+	pool := requirePG(t)
+	productID := seedProduct(t, context.Background(), pool)
+	srv, sc := newServer(t, pool)
+	c := newClient(t)
+	loc := createPaymentViaCheckout(t, c, srv.URL, productID)
+	if _, err := pool.Exec(context.Background(), `UPDATE idempotency_keys SET response_snapshot = NULL`); err != nil {
+		t.Fatalf("clear snapshot: %v", err)
+	}
+
+	resp, err := c.Get(srv.URL + loc)
+	if err != nil {
+		t.Fatalf("GET confirm: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusInternalServerError || sc.retrieveCalls != 0 {
+		t.Fatalf("status=%d retrieveCalls=%d", resp.StatusCode, sc.retrieveCalls)
 	}
 }
 

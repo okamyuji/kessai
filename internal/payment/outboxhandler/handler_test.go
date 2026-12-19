@@ -59,6 +59,9 @@ type stubStripe struct{}
 func (*stubStripe) CreatePaymentIntent(context.Context, stripeclient.CreateIntentRequest) (*stripeclient.Intent, error) {
 	return &stripeclient.Intent{ID: "pi_x", ClientSecret: "cs_x", Status: "requires_confirmation"}, nil
 }
+func (*stubStripe) RetrievePaymentIntent(context.Context, string) (*stripeclient.Intent, error) {
+	return nil, nil
+}
 func (*stubStripe) CapturePaymentIntent(context.Context, stripeclient.CaptureRequest) (*stripeclient.Intent, error) {
 	return nil, nil
 }
