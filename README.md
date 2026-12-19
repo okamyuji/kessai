@@ -32,7 +32,7 @@ Goアプリ（cmd/server）
   ├─ internal/webhook           Stripe Webhook受信・署名検証・冪等記録
   ├─ internal/outbox            Transactional Outboxリレー（SKIP LOCKED）
   ├─ internal/housekeeping      失効ジョブ（created/authorized/idempotency_keys）
-  ├─ internal/admin             Argon2id認証・返金操作・監査ログ
+  ├─ internal/admin             Argon2id認証・決済一覧と詳細・返金とキャプチャ・イベントログ・監査ログ
   ├─ internal/httpx             セキュリティヘッダ・CSRF・SSE
   ├─ internal/reconciliation    対帳（PSP未収金残高 vs Stripe入金）
   └─ internal/platform          config/logger/money(JPY BIGINT)/idgen(ULID)/breaker/problem
@@ -131,9 +131,10 @@ make lint        # doclint/gofmt/vet/golangci-lint/staticcheck/govulncheck/build
 
 ### E2E
 
+購入画面と管理画面をPlaywrightで確かめます。サーバーを起動したまま管理画面のデータを入れてから実行してください。手順と環境変数は[test/e2e/README.md](test/e2e/README.md)にあります。
+
 ```bash
 cd test/e2e && pnpm install && pnpm exec playwright install chromium
-KESSAI_BASE_URL=http://127.0.0.1:8080 pnpm test
 ```
 
 ## Makefile コマンド

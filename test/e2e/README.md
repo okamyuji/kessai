@@ -1,11 +1,11 @@
 # E2Eテスト
 
+購入画面（checkout.spec.ts）と管理画面（admin.spec.ts）をPlaywrightで確かめます。
+
 ## 前提
 
-- docker compose で PostgreSQL が5433に起動
-- `db/migrations` を適用済み
-- `products` に1件シード済み（テスト冒頭に手動で `psql` 等でINSERTしてください）
-- `cmd/server` が 127.0.0.1:8080 で稼働中
+- リポジトリ直下のREADMEの手順で`make up`を実行し、PostgreSQLとstripe-mockが起動している
+- `.env.example`から作った`.env`で`cmd/server`が稼働している（マイグレーションは起動時に適用される）
 
 ## セットアップ
 
@@ -15,18 +15,35 @@ pnpm install
 pnpm exec playwright install chromium
 ```
 
-## 実行
+## 管理画面のデータを入れる
+
+管理画面のテストは`captured`と`authorized`の決済を1件ずつ使います。リポジトリ直下で次を実行してください。同じIDの行を消してから入れ直すので、何度流しても同じ状態に戻ります。
 
 ```bash
-KESSAI_BASE_URL=http://127.0.0.1:8080 pnpm exec playwright test
+docker compose exec -T db psql -U kessai -d kessai -v ON_ERROR_STOP=1 < test/e2e/seed.sql
 ```
+
+## 実行
+
+接続先は`.env`の`HTTP_ADDR`に合わせます。管理者の認証情報とWebhookの署名鍵は、サーバーと同じ`.env`の値を渡します。
+
+```bash
+set -a; . ../../.env; set +a
+KESSAI_BASE_URL="http://$HTTP_ADDR" \
+KESSAI_ADMIN_EMAIL="$ADMIN_EMAIL" \
+KESSAI_ADMIN_PASSWORD="$ADMIN_INITIAL_PASSWORD" \
+KESSAI_WEBHOOK_SECRET="$STRIPE_WEBHOOK_SECRET" \
+pnpm exec playwright test
+```
+
+管理者の環境変数がないと管理画面のテストはスキップされます。テストは1回の実行で1回ログインします。ログインはアカウントごとに15分で5回までなので、続けて6回以上流すときはサーバーを起動し直してください。返金とキャプチャはstripe-mockに対して行い、Webhookはテストが`STRIPE_WEBHOOK_SECRET`で署名して送ります。
 
 ## Stripeテストカードで実際に決済を通す
 
-Playwright テストではモックしません。Stripe Testモードのカード番号（`4242 4242 4242 4242`、`4000 0025 0000 3155` 3DS必須、`4000 0000 0000 9995` 残高不足）を Payment Element に入力して動作を確認します。3DS認証チャレンジは Stripe が提供する模擬画面で `Complete` を押します。
+購入画面のテストのうち、Payment Elementにカードを入力するものは`KESSAI_STRIPE_TEST_KEY`がないとスキップされます。この変数は実行するかどうかの切り替えだけに使い、キー本体はサーバーが`.env`から読みます。リポジトリ直下のREADMEの手順でStripe Testモードのキーを`.env`に設定してから、カード番号（`4242 4242 4242 4242`、`4000 0025 0000 3155` 3DS必須、`4000 0000 0000 9995` 残高不足）を入力して確かめてください。3DS認証チャレンジはStripeが提供する模擬画面で`Complete`を押します。
 
 ## 競合パターン
 
-- 同一冪等性キーでの二重POST（Go側統合テストで verify、E2E補足）
-- Webhook 順序逆転（Stripe CLI `trigger` を並行実行して確認）
-- Circuit Breaker open時の 503 応答（stripeclient をモード切り替え可能な設定にした後に検証）
+- 同一冪等性キーでの二重POST（Go側統合テストで確かめ、E2Eで補う）
+- Webhookの順序逆転（Stripe CLIの`trigger`を並行実行して確認）
+- Circuit Breakerがopenのときの503応答（Go側のハンドラテストで確かめる）
