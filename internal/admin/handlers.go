@@ -40,7 +40,6 @@ type Deps struct {
 	LoginLimiter *RateLimiter // アカウント単位
 	IPLimiter    *RateLimiter // IP単位
 	SessionTTL   time.Duration
-	SecureCookie bool
 	// Breaker 管理画面のヘッダに出すStripe呼び出しのブレーカー状態
 	Breaker interface{ State() breaker.State }
 }
@@ -157,7 +156,7 @@ func parseLoginForm(r *http.Request) (string, string, *problem.Problem) {
 }
 
 func (d *Deps) applyLoginRateLimit(_ http.ResponseWriter, r *http.Request, email string) *problem.Problem {
-	if !d.IPLimiter.Allow(clientIP(r)) || !d.LoginLimiter.Allow(email) {
+	if !d.IPLimiter.Allow(httpxproto.ClientIP(r)) || !d.LoginLimiter.Allow(email) {
 		return problem.RateLimited("試行回数が上限を超えた。時間を置いて再試行する")
 	}
 	return nil
@@ -183,9 +182,9 @@ func (d *Deps) Logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(SessionCookieName); err == nil {
 		_ = d.Sessions.DestroySession(r.Context(), c.Value)
 	}
-	http.SetCookie(w, &http.Cookie{ // #nosec G124 -- SecureはCLI/環境で切替
+	http.SetCookie(w, &http.Cookie{
 		Name: SessionCookieName, Value: "", Path: "/", MaxAge: -1,
-		HttpOnly: true, Secure: d.SecureCookie, SameSite: http.SameSiteLaxMode,
+		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode,
 	})
 	http.Redirect(w, r, "/admin/login", http.StatusSeeOther)
 }
@@ -227,7 +226,7 @@ func isHTMX(r *http.Request) bool {
 }
 
 // Refund POST /admin/payments/{payment_id}/refund
-// フォーム: amount_jpy=N, reason=<任意>
+// フォーム: amount_jpy=N, refunded_jpy=<画面を開いた時点の返金累計>, reason=<任意>
 func (d *Deps) Refund(w http.ResponseWriter, r *http.Request) {
 	paymentID := r.PathValue("payment_id")
 	if err := r.ParseForm(); err != nil {
@@ -240,10 +239,16 @@ func (d *Deps) Refund(w http.ResponseWriter, r *http.Request) {
 		problem.Validation("amount_jpyは正の整数").Write(w, d.Logger)
 		return
 	}
+	shown, err := strconv.ParseInt(r.PostForm.Get("refunded_jpy"), 10, 64)
+	if err != nil {
+		problem.Validation("画面が古い可能性があります。画面を開き直してから操作し直してください").Write(w, d.Logger)
+		return
+	}
 	amt, _ := money.New(amount64)
 	reason := r.PostForm.Get("reason")
 	adminID := UserIDFromContext(r.Context())
-	res, err := d.ExecuteRefund(r.Context(), paymentID, amt, reason, adminID)
+	// 応答を受け取れずに送り直した返金が、次の連番で二重に確定しないよう、画面を開いた時点の累計と比べる
+	res, err := d.executeRefund(r.Context(), paymentID, &shown, amt, reason, adminID)
 	if err != nil {
 		d.translateRefundError(w, err)
 		return
@@ -317,6 +322,9 @@ func (d *Deps) ExecuteCapture(ctx context.Context, paymentID, adminID string) (*
 	if err != nil {
 		return nil, err
 	}
+	// Stripeへ送った後にブラウザが切れても、Stripeの応答を受けてDBへ記録し終えるまで続ける。
+	// 待ち時間の上限はstripe-goに任せる（1回80秒のHTTPタイムアウトで、通信の失敗や5xxなどを既定で2回まで再試行する）
+	ctx = context.WithoutCancel(ctx)
 	intent, err := d.Stripe.CapturePaymentIntent(ctx, stripeclient.CaptureRequest{
 		IdempotencyMaster: paymentID,
 		PaymentIntentID:   *pay.StripePaymentIntentID,
@@ -339,7 +347,7 @@ func (d *Deps) ExecuteCapture(ctx context.Context, paymentID, adminID string) (*
 	if err != nil {
 		return nil, err
 	}
-	if err := d.writeTransfer(ctx, qTx, transfer); err != nil {
+	if _, err := d.writeTransfer(ctx, qTx, transfer); err != nil {
 		return nil, err
 	}
 	detail, _ := json.Marshal(map[string]any{
@@ -368,13 +376,21 @@ type RefundResult struct {
 // ErrExceedsAmount 返金累計が取引金額を超過
 var ErrExceedsAmount = errors.New("admin: refund超過")
 
+// ErrRefundedChanged 画面を開いた後に返金累計が変わった
+var ErrRefundedChanged = errors.New("admin: 画面表示後に返金累計が変わった")
+
 // ErrPaymentNotFound 決済見つからず
 var ErrPaymentNotFound = errors.New("admin: payment not found")
 
 // ExecuteRefund 業務ロジック本体。テストからも直接呼べる。
-// 手順: (1) 取引取得と超過検証、(2) StripeへRefund、(3) 遷移テーブル駆動でstate更新+履歴+
-// refunded_jpy加算+ledger記帳、を同一トランザクションで反映。
+// 手順: (1) 取引取得と超過検証、(2) StripeへRefund、(3) ledger記帳+refunded_jpy加算+
+// 遷移テーブル駆動のstate更新と履歴+監査ログ、を同一トランザクションで反映。
 func (d *Deps) ExecuteRefund(ctx context.Context, paymentID string, amount money.JPY, reason, adminID string) (*RefundResult, error) {
+	return d.executeRefund(ctx, paymentID, nil, amount, reason, adminID)
+}
+
+// executeRefund shownがnilでなければ、返金累計がshownと異なるときにErrRefundedChangedを返します。
+func (d *Deps) executeRefund(ctx context.Context, paymentID string, shown *int64, amount money.JPY, reason, adminID string) (*RefundResult, error) {
 	pay, err := d.Queries.GetPayment(ctx, paymentID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -382,16 +398,26 @@ func (d *Deps) ExecuteRefund(ctx context.Context, paymentID string, amount money
 		}
 		return nil, err
 	}
-	if pay.RefundedJpy+amount.Int64() > pay.AmountJpy {
-		return nil, ErrExceedsAmount
-	}
 	if pay.StripePaymentIntentID == nil {
 		return nil, errors.New("admin: PaymentIntent未設定")
 	}
-	refundSeq, err := d.nextRefundSeq(ctx, paymentID)
+	// 累計と連番は1つの文で読む。別々に読むと、その合間に先行の返金が確定したとき、
+	// 照合を通った後で次の連番になり、Stripeで別の返金になる。
+	// 連番は台帳の返金行数から導くので、Stripe成功後にDB反映が失敗しても再実行は同じ派生キーで送る。
+	st, err := d.Queries.GetRefundState(ctx, paymentID)
 	if err != nil {
 		return nil, err
 	}
+	if shown != nil && st.RefundedJpy != *shown {
+		return nil, ErrRefundedChanged
+	}
+	if amount.Int64() > pay.AmountJpy-st.RefundedJpy {
+		return nil, ErrExceedsAmount
+	}
+	refundSeq := int(st.RefundCount) + 1
+	// Stripeへ送った後にブラウザが切れても、Stripeの応答を受けてDBへ記録し終えるまで続ける。
+	// 待ち時間の上限はstripe-goに任せる（1回80秒のHTTPタイムアウトで、通信の失敗や5xxなどを既定で2回まで再試行する）
+	ctx = context.WithoutCancel(ctx)
 	rf, err := d.Stripe.Refund(ctx, stripeclient.RefundRequest{
 		IdempotencyMaster: paymentID,
 		PaymentIntentID:   *pay.StripePaymentIntentID,
@@ -405,7 +431,7 @@ func (d *Deps) ExecuteRefund(ctx context.Context, paymentID string, amount money
 	return d.applyRefundTx(ctx, paymentID, adminID, reason, amount, refundSeq, rf.ID)
 }
 
-// applyRefundTx 返金のDB反映。refunded_jpy加算・状態遷移・台帳記帳・監査ログを同一トランザクションで行う
+// applyRefundTx 返金のDB反映。台帳記帳・refunded_jpy加算・状態遷移・監査ログを同一トランザクションで行う
 func (d *Deps) applyRefundTx(ctx context.Context, paymentID, adminID, reason string, amount money.JPY, refundSeq int, stripeRefundID string) (*RefundResult, error) {
 	tx, err := d.Store.StartTx(ctx)
 	if err != nil {
@@ -413,6 +439,24 @@ func (d *Deps) applyRefundTx(ctx context.Context, paymentID, adminID, reason str
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	qTx := tx.Queries()
+	// 台帳を先に書く。同じ連番の返金が重なってStripeが同じ返金を返したとき、
+	// 後のトランザクションは一意制約で0行になるので、加算と監査ログを飛ばす
+	transfer, err := ledger.BuildRefundTransfer(paymentID, refundSeq, amount)
+	if err != nil {
+		return nil, err
+	}
+	inserted, err := d.writeTransfer(ctx, qTx, transfer)
+	if err != nil {
+		return nil, err
+	}
+	if !inserted {
+		_ = tx.Rollback(ctx)
+		pay, err := d.Queries.GetPayment(ctx, paymentID)
+		if err != nil {
+			return nil, err
+		}
+		return &RefundResult{PaymentID: paymentID, State: string(pay.State), RefundedJPY: pay.RefundedJpy, StripeRef: stripeRefundID}, nil
+	}
 	// 返金累計を更新
 	upd, err := qTx.AddRefundedAmount(ctx, sqlc.AddRefundedAmountParams{ID: paymentID, RefundedJpy: amount.Int64()})
 	if err != nil {
@@ -425,13 +469,6 @@ func (d *Deps) applyRefundTx(ctx context.Context, paymentID, adminID, reason str
 	}
 	next, err := d.UseCase.ApplyEvent(ctx, tx, paymentID, adminID, event)
 	if err != nil {
-		return nil, err
-	}
-	transfer, err := ledger.BuildRefundTransfer(paymentID, refundSeq, amount)
-	if err != nil {
-		return nil, err
-	}
-	if err := d.writeTransfer(ctx, qTx, transfer); err != nil {
 		return nil, err
 	}
 	// 監査ログ
@@ -453,53 +490,46 @@ func (d *Deps) applyRefundTx(ctx context.Context, paymentID, adminID, reason str
 	}, nil
 }
 
-// nextRefundSeq 返金連番を台帳の返金行数から決定的に導出する。Stripe成功後にDB反映が失敗しても、
-// 再実行時は台帳が未記帳のまま同じ連番を導出し、同一派生キーの再送になるため二重返金しない。
-// 並行して同一決済へ返金した場合は同一派生キー・異なる金額となりStripe側がidempotency_errorで拒否する。
-func (d *Deps) nextRefundSeq(ctx context.Context, paymentID string) (int, error) {
-	entries, err := d.Queries.ListLedgerByPayment(ctx, paymentID)
+// writeTransfer 借方と貸方を書きます。戻り値は、同じtransfer_idがまだ無く借方を書けたときにtrueです。
+func (d *Deps) writeTransfer(ctx context.Context, qTx *sqlc.Queries, transfer ledger.Transfer) (bool, error) {
+	n, err := d.insertEntry(ctx, qTx, transfer.Debit)
 	if err != nil {
-		return 0, err
+		return false, err
 	}
-	seq := 1
-	for _, e := range entries {
-		if e.Account == sqlc.LedgerAccountRefunds && e.Side == sqlc.LedgerSideDebit {
-			seq++
-		}
+	if _, err := d.insertEntry(ctx, qTx, transfer.Credit); err != nil {
+		return false, err
 	}
-	return seq, nil
+	return n == 1, nil
 }
 
-// writeTransfer 借方・貸方の2行を台帳へ追記する。transfer_idは決定的導出で、
-// ON CONFLICT DO NOTHINGにより再実行でも二重記帳しない
-func (d *Deps) writeTransfer(ctx context.Context, qTx *sqlc.Queries, transfer ledger.Transfer) error {
-	for _, le := range []ledger.Entry{transfer.Debit, transfer.Credit} {
-		if err := qTx.InsertLedgerEntry(ctx, sqlc.InsertLedgerEntryParams{
-			ID:         d.IDs.New(),
-			TransferID: le.TransferID,
-			Account:    sqlc.LedgerAccount(le.Account),
-			Side:       sqlc.LedgerSide(le.Side),
-			AmountJpy:  le.Amount.Int64(),
-			PaymentID:  le.PaymentID,
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
+func (d *Deps) insertEntry(ctx context.Context, qTx *sqlc.Queries, le ledger.Entry) (int64, error) {
+	return qTx.InsertLedgerEntry(ctx, sqlc.InsertLedgerEntryParams{
+		ID:         d.IDs.New(),
+		TransferID: le.TransferID,
+		Account:    sqlc.LedgerAccount(le.Account),
+		Side:       sqlc.LedgerSide(le.Side),
+		AmountJpy:  le.Amount.Int64(),
+		PaymentID:  le.PaymentID,
+	})
 }
+
+// pspUnavailableDetail エラー文の内部の前置きを画面へ出さないため、固定の文を返す
+const pspUnavailableDetail = "決済代行が一時的に利用できない。時間を置いて再試行する"
 
 func (d *Deps) translateRefundError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrPaymentNotFound):
 		problem.Validation("決済が見つからない").Write(w, d.Logger)
 	case errors.Is(err, ErrExceedsAmount):
-		problem.RefundExceedsAmount(err.Error()).Write(w, d.Logger)
+		problem.RefundExceedsAmount("返金額が残額を超える").Write(w, d.Logger)
+	case errors.Is(err, ErrRefundedChanged):
+		problem.InvalidTransition("画面を開いた後に返金累計が変わりました。画面を開き直してから操作し直してください").Write(w, d.Logger)
 	case errors.Is(err, ErrNotCapturable):
-		problem.InvalidTransition(err.Error()).Write(w, d.Logger)
+		problem.InvalidTransition("この状態の決済はキャプチャできない").Write(w, d.Logger)
 	case errors.Is(err, statemachine.ErrInvalidTransition):
-		problem.InvalidTransition(err.Error()).Write(w, d.Logger)
+		problem.InvalidTransition("現在の状態ではこの操作はできない").Write(w, d.Logger)
 	case errors.Is(err, stripeclient.ErrPSPUnavailable):
-		problem.PSPUnavailable(err.Error()).Write(w, d.Logger)
+		problem.PSPUnavailable(pspUnavailableDetail).Write(w, d.Logger)
 	default:
 		d.Logger.Error("refund失敗", "err", err)
 		problem.Internal("内部エラー").Write(w, d.Logger)
@@ -507,21 +537,14 @@ func (d *Deps) translateRefundError(w http.ResponseWriter, err error) {
 }
 
 func (d *Deps) setSessionCookie(w http.ResponseWriter, sid string) {
-	c := &http.Cookie{ // #nosec G124 -- SecureはCLI/環境で切替
+	c := &http.Cookie{
 		Name:     SessionCookieName,
 		Value:    sid,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   d.SecureCookie,
+		Secure:   true,
 		SameSite: http.SameSiteLaxMode,
 		Expires:  time.Now().Add(d.SessionTTL),
 	}
 	http.SetCookie(w, c)
-}
-
-func clientIP(r *http.Request) string {
-	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-		return fwd
-	}
-	return r.RemoteAddr
 }

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,6 +78,9 @@ func (s *intentStub) CreatePaymentIntent(_ context.Context, req stripeclient.Cre
 		AmountJPY:    req.Amount.Int64(),
 	}, nil
 }
+func (*intentStub) RetrievePaymentIntent(context.Context, string) (*stripeclient.Intent, error) {
+	return nil, nil
+}
 func (s *intentStub) CapturePaymentIntent(context.Context, stripeclient.CaptureRequest) (*stripeclient.Intent, error) {
 	return nil, nil
 }
@@ -113,8 +117,16 @@ func TestIntegration_StartCheckout_HappyPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartCheckout: %v", err)
 	}
-	if res.PaymentID == "" || res.ClientSecret == "" {
+	if res.PaymentID == "" || res.Status == "" {
 		t.Fatalf("res=%+v", res)
+	}
+	// Stripeはclient_secretを保存しないよう求めているので、スナップショットに残さない
+	var snap string
+	if err := pool.QueryRow(ctx, `SELECT response_snapshot::text FROM idempotency_keys WHERE key = $1`, key).Scan(&snap); err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if strings.Contains(snap, "cs_test_") {
+		t.Fatalf("client_secretを保存した: %s", snap)
 	}
 	// 冪等再送で同じ結果が返り、Stripe呼び出しは追加されない
 	res2, err := uc.StartCheckout(ctx, payment.StartCheckoutRequest{
@@ -123,7 +135,7 @@ func TestIntegration_StartCheckout_HappyPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("再送: %v", err)
 	}
-	if res2.PaymentID != res.PaymentID || res2.ClientSecret != res.ClientSecret {
+	if *res2 != *res {
 		t.Fatalf("再送結果不一致 old=%+v new=%+v", res, res2)
 	}
 	if stripe.callCount != 1 {
@@ -212,5 +224,76 @@ func TestIntegration_ApplyEvent_TransitionAndRow(t *testing.T) {
 	}
 	if rows[0].Event != string(statemachine.EventAuthorizeSucceeded) {
 		t.Fatalf("event=%q", rows[0].Event)
+	}
+}
+
+func TestIntegration_Migration0003_RemovesStoredClientSecret(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	_, err := pool.Exec(ctx, `INSERT INTO idempotency_keys (key, request_hash, response_snapshot, expires_at) VALUES
+		('01HAAAAAAAAAAAAAAAAAAAAAAA', '\x00', '{"PaymentID":"p1","ClientSecret":"pi_1_secret_x","Status":"requires_payment_method"}', now() + interval '1 day'),
+		('01HBBBBBBBBBBBBBBBBBBBBBBB', '\x00', '{"PaymentID":"p2","Status":"requires_payment_method"}', now() + interval '1 day'),
+		('01HCCCCCCCCCCCCCCCCCCCCCCC', '\x00', NULL, now() + interval '1 day')`)
+	if err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	_, err = pool.Exec(ctx, `INSERT INTO webhook_events (id, stripe_event_id, event_type, payload) VALUES
+		('01HDDDDDDDDDDDDDDDDDDDDDDD', 'evt_1', 'payment_intent.succeeded', '{"id":"evt_1","data":{"object":{"id":"pi_1","client_secret":"pi_1_secret_x"}}}'),
+		('01HEEEEEEEEEEEEEEEEEEEEEEE', 'evt_2', 'charge.refunded', '{"id":"evt_2","data":{"object":{"id":"re_1"}}}')`)
+	if err != nil {
+		t.Fatalf("insert webhook: %v", err)
+	}
+	up, err := os.ReadFile("../../db/migrations/0003_drop_stored_client_secrets.up.sql")
+	if err != nil {
+		t.Fatalf("read migration: %v", err)
+	}
+	if _, err := pool.Exec(ctx, string(up)); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	rows, err := pool.Query(ctx, `SELECT key, response_snapshot::text FROM idempotency_keys ORDER BY key`)
+	if err != nil {
+		t.Fatalf("select: %v", err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var key string
+		var snap *string
+		if err := rows.Scan(&key, &snap); err != nil {
+			t.Fatal(err)
+		}
+		if snap == nil {
+			got = append(got, key+"=NULL")
+			continue
+		}
+		got = append(got, key+"="+*snap)
+	}
+	want := []string{
+		`01HAAAAAAAAAAAAAAAAAAAAAAA={"Status": "requires_payment_method", "PaymentID": "p1"}`,
+		`01HBBBBBBBBBBBBBBBBBBBBBBB={"Status": "requires_payment_method", "PaymentID": "p2"}`,
+		`01HCCCCCCCCCCCCCCCCCCCCCCC=NULL`,
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("スナップショット:\n%s", strings.Join(got, "\n"))
+	}
+	var payloads []string
+	wrows, err := pool.Query(ctx, `SELECT payload::text FROM webhook_events ORDER BY stripe_event_id`)
+	if err != nil {
+		t.Fatalf("select webhook: %v", err)
+	}
+	defer wrows.Close()
+	for wrows.Next() {
+		var p string
+		if err := wrows.Scan(&p); err != nil {
+			t.Fatal(err)
+		}
+		payloads = append(payloads, p)
+	}
+	wantPayloads := []string{
+		`{"id": "evt_1", "data": {"object": {"id": "pi_1"}}}`,
+		`{"id": "evt_2", "data": {"object": {"id": "re_1"}}}`,
+	}
+	if strings.Join(payloads, "\n") != strings.Join(wantPayloads, "\n") {
+		t.Fatalf("webhook payload:\n%s", strings.Join(payloads, "\n"))
 	}
 }

@@ -4,6 +4,7 @@ go 1.26.10
 
 require (
 	github.com/a-h/templ v0.3.1118
+	github.com/fzipp/gocyclo v0.6.0
 	github.com/golang-migrate/migrate/v4 v4.20.1
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/joho/godotenv v1.5.1

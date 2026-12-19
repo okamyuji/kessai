@@ -90,20 +90,19 @@ func main() {
 	adminDeps := &admin.Deps{
 		Logger: lg, Queries: q, Sessions: admin.NewPGSessionStore(q, idgen.NewDefault()),
 		IDs: idgen.NewDefault(), Stripe: sc, UseCase: uc, Store: store,
-		LoginLimiter: admin.NewRateLimiter(15*time.Minute, 5),
-		IPLimiter:    admin.NewRateLimiter(15*time.Minute, 20),
+		LoginLimiter: newLoginLimiter(),
+		IPLimiter:    newLoginIPLimiter(),
 		Breaker:      br,
-		SessionTTL:   12 * time.Hour, SecureCookie: os.Getenv("KESSAI_INSECURE_COOKIE") == "",
+		SessionTTL:   12 * time.Hour,
 	}
 	adminMux := newAdminMux(adminDeps, sseHub.Handler)
 
 	deps := httpx.CheckoutDeps{
-		Logger: lg, Queries: q, UseCase: uc, IDGen: idgen.NewDefault(),
+		Logger: lg, Queries: q, UseCase: uc, Stripe: sc, IDGen: idgen.NewDefault(),
 		PubKey: cfg.StripePublishableKey, StripeMock: cfg.StripeMockURL != "", Tokusho: tokusho,
 		WebhookHandler: webhookRecv, AdminMux: adminMux,
 	}
-	secure := os.Getenv("KESSAI_INSECURE_COOKIE") == ""
-	handler := httpx.NewMux(deps, []byte(cfg.SessionSigningKey), secure, "web/static")
+	handler := newPublicHandler(deps, []byte(cfg.SessionSigningKey))
 
 	// Outbox リレー・housekeeping を goroutine で起動
 	obxHandler := outboxhandler.New(q, uc, store, idgen.NewDefault(), lg)
@@ -176,11 +175,7 @@ func runMigrations(dsn string, lg interface {
 	var lastErr error
 	for _, path := range candidates {
 		path = filepath.Clean(path)
-		// #nosec G703 -- 候補パスは固定値と運用者が設定する環境変数のみで、外部入力を受けない
-		if _, err := os.Stat(path); err != nil {
-			lastErr = err
-			continue
-		}
+		// 存在しないパスはfileソースを開く段階で失敗するので、次の候補へ進む
 		m, err := migrate.New("file://"+path, migrateDSN(dsn))
 		if err != nil {
 			lastErr = err
@@ -212,6 +207,23 @@ func newAdminMux(d *admin.Deps, events http.HandlerFunc) *http.ServeMux {
 	mux.Handle("POST /payments/{payment_id}/capture", d.RequireAuth(http.HandlerFunc(d.Capture)))
 	return mux
 }
+
+// newPublicHandler Stripeを呼ぶ公開ルートに送信元IPごとの回数制限を付けて、公開側のルーターを組み立てます
+func newPublicHandler(deps httpx.CheckoutDeps, csrfKey []byte) http.Handler {
+	return httpx.NewMux(withPSPLimiter(deps), csrfKey, "web/static")
+}
+
+// withPSPLimiter 公開ルートの上限は基本設計書のとおり送信元IPごとに1分30回
+func withPSPLimiter(d httpx.CheckoutDeps) httpx.CheckoutDeps {
+	d.PSPLimiter = admin.NewRateLimiter(time.Minute, 30)
+	return d
+}
+
+// newLoginLimiter ログインのアカウント単位の上限は基本設計書のとおり15分5回
+func newLoginLimiter() *admin.RateLimiter { return admin.NewRateLimiter(15*time.Minute, 5) }
+
+// newLoginIPLimiter ログインのIP単位の上限は基本設計書のとおり15分20回
+func newLoginIPLimiter() *admin.RateLimiter { return admin.NewRateLimiter(15*time.Minute, 20) }
 
 func newStripeClient(cfg config.Config, br *breaker.Breaker) stripeclient.Client {
 	if cfg.StripeMockURL == "" {

@@ -26,11 +26,11 @@ test.describe("admin console", () => {
   // ログインはアカウントごとに15分で5回までなので、1回だけログインしてページを使い回す
   let page: Page;
   test.beforeAll(async ({ browser }) => {
-    page = await browser.newPage();
+    page = await (await browser.newContext()).newPage();
     await login(page);
   });
   test.afterAll(async () => {
-    await page.close();
+    await page.context().close();
   });
 
   test("一覧を状態で絞り込み、詳細から確認ダイアログを経て返金できる", async () => {
@@ -98,7 +98,7 @@ test.describe("admin console", () => {
 
   test("イベントログはWebhookの受信と処理をSSEで再読み込みなしに反映する", async () => {
     test.skip(!webhookSecret, "KESSAI_WEBHOOK_SECRET が未設定");
-    await page.goto("/admin/events");
+    await openEventLog(page);
     await expect(page.getByRole("heading", { name: "イベントログ" })).toBeVisible();
 
     // 1件目でパネルが差し替わった後も、2件目の通知で再び読み直せることまで確かめる
@@ -112,7 +112,7 @@ test.describe("admin console", () => {
 
   test("再読み込みの最中に届いた通知も取りこぼさない", async () => {
     test.skip(!webhookSecret, "KESSAI_WEBHOOK_SECRET が未設定");
-    await page.goto("/admin/events");
+    await openEventLog(page);
     // 最初の再読み込みの応答（受信直後の内容）を3秒遅らせ、その間にOutboxの処理の通知を届かせる
     let delayed = false;
     await page.route("**/admin/events", async (route) => {
@@ -141,6 +141,24 @@ test.describe("admin console", () => {
   });
 
   // セッションを消すので最後に置く
+  test("画面を開いた後に別の画面で返金されたら、送り直しても二重に返金しない", async () => {
+    await page.goto(`/admin/payments/${capturedID}`);
+    const other = await page.context().newPage();
+    await other.goto(`/admin/payments/${capturedID}`);
+    await other.getByLabel("返金額（円）").fill("100");
+    await other.getByRole("button", { name: "返金する" }).click();
+    await other.locator("#refund-dialog").getByRole("button", { name: "実行する" }).click();
+    await expect(other.locator("dd", { hasText: "400円" })).toBeVisible();
+    await other.close();
+
+    await page.getByLabel("返金額（円）").fill("100");
+    await page.getByRole("button", { name: "返金する" }).click();
+    await page.locator("#refund-dialog").getByRole("button", { name: "実行する" }).click();
+    await expect(page.getByRole("alert")).toContainText("画面を開き直して");
+    await page.reload();
+    await expect(page.locator("dd", { hasText: "400円" })).toBeVisible();
+  });
+
   test("セッションが切れた後の操作は、ログイン画面へ移す", async () => {
     await page.goto(`/admin/payments/${capturedID}`);
     await page.context().clearCookies({ name: "kessai_admin_sid" });
@@ -159,6 +177,13 @@ test.describe("admin console", () => {
     await expect(page.getByText(capturedID)).toHaveCount(0);
   });
 });
+
+// SSEのハブは接続済みの購読者にだけ通知するので、ストリームの応答（購読の登録後に返る）を待ってからWebhookを送る
+async function openEventLog(page: Page) {
+  const stream = page.waitForResponse((r) => r.url().endsWith("/admin/events/stream"));
+  await page.goto("/admin/events");
+  await stream;
+}
 
 async function sendWebhook(page: Page): Promise<string> {
   const eventID = `evt_e2e_${randomUUID().replaceAll("-", "")}`;

@@ -287,3 +287,27 @@ func TestServeHTTP_skips_AfterStore_on_bad_signature_or_record_failure(t *testin
 		t.Fatalf("AfterStore calls=%d want 0", calls)
 	}
 }
+
+// TestWebhook_StripsClientSecretFromStoredPayload 受信したイベントのclient_secretを保存しないことを検証する
+func TestWebhook_StripsClientSecretFromStoredPayload(t *testing.T) {
+	pool := requirePG(t)
+	evt := stripe.Event{ID: "evt_CS", Type: stripe.EventTypePaymentIntentSucceeded}
+	r := newRecv(t, pool, fixedVerify(evt))
+
+	body := `{"id":"evt_CS","data":{"object":{"id":"pi_1","client_secret":"pi_1_secret_x"}}}`
+	req := httptest.NewRequest("POST", "/webhooks/stripe", bytes.NewReader([]byte(body)))
+	req.Header.Set("Stripe-Signature", "t=1")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var stored string
+	if err := pool.QueryRow(context.Background(),
+		`SELECT payload::text FROM webhook_events WHERE stripe_event_id = 'evt_CS'`).Scan(&stored); err != nil {
+		t.Fatalf("select: %v", err)
+	}
+	if stored != `{"id": "evt_CS", "data": {"object": {"id": "pi_1"}}}` {
+		t.Fatalf("payload=%s", stored)
+	}
+}

@@ -71,7 +71,7 @@ type Breaker struct {
 	outcomes      []bool // 直近FailureWindow件の結果（true=成功、false=失敗）
 	openedAt      time.Time
 	probesAllowed int
-	probesRunning int
+	probes        map[*Permit]struct{} // 今のHalf-Openで試行の枠を得て、まだ結果を報告していない許可
 }
 
 // New Configを使ってBreakerを構築します
@@ -112,15 +112,17 @@ func (b *Breaker) Allow() (permit *Permit, err error) {
 	case StateOpen:
 		return nil, ErrOpen
 	case StateHalfOpen:
-		if b.probesRunning >= b.probesAllowed {
+		if len(b.probes) >= b.probesAllowed {
 			return nil, ErrOpen
 		}
-		b.probesRunning++
+		p := &Permit{b: b}
+		b.probes[p] = struct{}{}
+		return p, nil
 	}
 	return &Permit{b: b}, nil
 }
 
-// Permit 呼び出し許可トークン。結果は Success か Failure で必ず報告する
+// Permit 呼び出し許可トークン。結果は Success、Failure、Ignore のどれかで必ず報告する
 type Permit struct {
 	b        *Breaker
 	reported bool
@@ -132,7 +134,7 @@ func (p *Permit) Success() {
 		return
 	}
 	p.reported = true
-	p.b.record(true)
+	p.b.record(p, true)
 }
 
 // Failure 呼び出しが失敗したことを報告します
@@ -141,17 +143,27 @@ func (p *Permit) Failure() {
 		return
 	}
 	p.reported = true
-	p.b.record(false)
+	p.b.record(p, false)
 }
 
-func (b *Breaker) record(success bool) {
+// Ignore 結果がPSPの状態を表さない呼び出し（呼び出し側の取り消しなど）を、成否に数えずに終えます。
+// 今のhalf-openで試行の枠を得た許可なら、その枠だけを返します。
+func (p *Permit) Ignore() {
+	if p == nil || p.reported {
+		return
+	}
+	p.reported = true
+	p.b.mu.Lock()
+	defer p.b.mu.Unlock()
+	delete(p.b.probes, p)
+}
+
+func (b *Breaker) record(p *Permit, success bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	switch b.state {
 	case StateHalfOpen:
-		if b.probesRunning > 0 {
-			b.probesRunning--
-		}
+		delete(b.probes, p)
 		if success {
 			b.transitionToClosedLocked()
 		} else {
@@ -184,7 +196,7 @@ func (b *Breaker) transitionOpenToHalfOpenLocked() {
 	if b.cfg.Now().Sub(b.openedAt) >= b.cfg.OpenDuration {
 		b.state = StateHalfOpen
 		b.probesAllowed = b.cfg.HalfOpenMaxProbes
-		b.probesRunning = 0
+		b.probes = map[*Permit]struct{}{}
 	}
 }
 
@@ -193,12 +205,12 @@ func (b *Breaker) transitionToOpenLocked() {
 	b.openedAt = b.cfg.Now()
 	b.outcomes = nil
 	b.probesAllowed = 0
-	b.probesRunning = 0
+	b.probes = map[*Permit]struct{}{}
 }
 
 func (b *Breaker) transitionToClosedLocked() {
 	b.state = StateClosed
 	b.outcomes = nil
 	b.probesAllowed = 0
-	b.probesRunning = 0
+	b.probes = map[*Permit]struct{}{}
 }

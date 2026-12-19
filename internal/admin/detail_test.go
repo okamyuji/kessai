@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/okamyuji/kessai/internal/payment/stripeclient"
 	"github.com/okamyuji/kessai/internal/platform/idgen"
 )
 
@@ -115,7 +116,7 @@ func htmxPOST(t *testing.T, target, body, paymentID string) *http.Request {
 func TestRefund_htmx_success_returns_204_with_HX_Refresh(t *testing.T) {
 	pool := requirePG(t)
 	paymentID, deps, _, _ := setupCapturedPayment(t, context.Background(), pool)
-	rr := recordAndCall(deps.Refund, htmxPOST(t, "/admin/payments/"+paymentID+"/refund", "amount_jpy=300&reason=test", paymentID))
+	rr := recordAndCall(deps.Refund, htmxPOST(t, "/admin/payments/"+paymentID+"/refund", "amount_jpy=300&refunded_jpy=0&reason=test", paymentID))
 	if rr.Code != http.StatusNoContent || rr.Header().Get("HX-Refresh") != "true" {
 		t.Fatalf("status=%d HX-Refresh=%q body=%s", rr.Code, rr.Header().Get("HX-Refresh"), rr.Body.String())
 	}
@@ -124,11 +125,11 @@ func TestRefund_htmx_success_returns_204_with_HX_Refresh(t *testing.T) {
 func TestRefund_htmx_over_remaining_returns_problem_without_HX_Refresh(t *testing.T) {
 	pool := requirePG(t)
 	paymentID, deps, _, _ := setupCapturedPayment(t, context.Background(), pool)
-	rr := recordAndCall(deps.Refund, htmxPOST(t, "/admin/payments/"+paymentID+"/refund", "amount_jpy=1001", paymentID))
+	rr := recordAndCall(deps.Refund, htmxPOST(t, "/admin/payments/"+paymentID+"/refund", "amount_jpy=1001&refunded_jpy=0", paymentID))
 	if rr.Code != http.StatusUnprocessableEntity || rr.Header().Get("HX-Refresh") != "" {
 		t.Fatalf("status=%d HX-Refresh=%q", rr.Code, rr.Header().Get("HX-Refresh"))
 	}
-	if !strings.Contains(rr.Body.String(), "/problems/refund-exceeds-amount") {
+	if !strings.Contains(rr.Body.String(), "/problems/refund-exceeds-amount") || !strings.Contains(rr.Body.String(), `"detail":"返金額が残額を超える"`) {
 		t.Fatalf("body=%s", rr.Body.String())
 	}
 }
@@ -149,12 +150,25 @@ func TestCapture_htmx_non_authorized_returns_problem(t *testing.T) {
 	if rr.Code != http.StatusConflict || rr.Header().Get("HX-Refresh") != "" {
 		t.Fatalf("status=%d HX-Refresh=%q", rr.Code, rr.Header().Get("HX-Refresh"))
 	}
+	if !strings.Contains(rr.Body.String(), `"detail":"この状態の決済はキャプチャできない"`) {
+		t.Fatalf("body=%s", rr.Body.String())
+	}
+}
+
+func TestRefund_htmx_psp_unavailable_returns_503_without_internal_prefix(t *testing.T) {
+	pool := requirePG(t)
+	paymentID, deps, _, stripe := setupCapturedPayment(t, context.Background(), pool)
+	stripe.err = stripeclient.ErrPSPUnavailable
+	rr := recordAndCall(deps.Refund, htmxPOST(t, "/admin/payments/"+paymentID+"/refund", "amount_jpy=100&refunded_jpy=0", paymentID))
+	if rr.Code != http.StatusServiceUnavailable || !strings.Contains(rr.Body.String(), `"detail":"決済代行が一時的に利用できない。時間を置いて再試行する"`) {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
 }
 
 func TestRefund_form_without_htmx_still_returns_json(t *testing.T) {
 	pool := requirePG(t)
 	paymentID, deps, _, _ := setupCapturedPayment(t, context.Background(), pool)
-	r := newPOST(t, "/admin/payments/"+paymentID+"/refund", "amount_jpy=300")
+	r := newPOST(t, "/admin/payments/"+paymentID+"/refund", "amount_jpy=300&refunded_jpy=0")
 	r.SetPathValue("payment_id", paymentID)
 	rr := recordAndCall(deps.Refund, r)
 	if rr.Code != 200 || !strings.Contains(rr.Body.String(), `"refunded_jpy":300`) {

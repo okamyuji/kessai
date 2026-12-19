@@ -82,10 +82,10 @@ type StartCheckoutRequest struct {
 }
 
 // StartCheckoutResult チェックアウト開始の結果
+// client_secretは含めない。Stripeは保存しないよう求めており、決済確認ページが表示のたびに取り直す。
 type StartCheckoutResult struct {
-	PaymentID    string
-	ClientSecret string
-	Status       string
+	PaymentID string
+	Status    string
 }
 
 // ErrIdempotencyConflict 同一キーで異なる本文
@@ -222,15 +222,8 @@ func (u *UseCase) reserveCheckoutSlot(ctx context.Context, req StartCheckoutRequ
 
 // persistCheckoutResult Stripeの応答をpaymentsとidempotency_keysへ反映します
 func (u *UseCase) persistCheckoutResult(ctx context.Context, key, paymentID string, intent *stripeclient.Intent) (*StartCheckoutResult, error) {
-	result := &StartCheckoutResult{
-		PaymentID:    paymentID,
-		ClientSecret: intent.ClientSecret,
-		Status:       intent.Status,
-	}
-	// スナップショットは idempotency_keys.response_snapshot に保存。
-	// 内容にClientSecretを含めるのは同一冪等キー再送時に返却するため（Stripe側の仕組みと同等）。
-	// このカラムを他所へ出力しない限り漏洩リスクはない。
-	snap, err := json.Marshal(result) // #nosec G117 -- ClientSecretは意図的にスナップショット化する
+	result := &StartCheckoutResult{PaymentID: paymentID, Status: intent.Status}
+	snap, err := json.Marshal(result)
 	if err != nil {
 		return nil, fmt.Errorf("payment: snapshot: %w", err)
 	}

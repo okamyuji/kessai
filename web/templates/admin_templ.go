@@ -70,7 +70,7 @@ func AdminLayout(title string, br breaker.State, csrfToken string) templ.Compone
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 2, " | kessai 管理</title><meta name=\"htmx-config\" content='{\"historyCacheSize\":0}'><link rel=\"stylesheet\" href=\"/static/tailwind.css\"><script src=\"/static/htmx.min.js\" defer></script><script src=\"/static/admin-actions.js\" defer></script></head><body class=\"bg-slate-100 min-h-screen\"><header class=\"border-b border-slate-200 bg-white\"><nav class=\"max-w-5xl mx-auto px-4 py-3 flex items-center gap-4 text-sm\"><span class=\"font-bold\">kessai 管理</span> <a href=\"/admin/\" class=\"underline\">決済一覧</a> <a href=\"/admin/events\" class=\"underline\">イベントログ</a> <span id=\"breaker-badge\" class=\"ml-auto\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 2, " | kessai 管理</title><meta name=\"htmx-config\" content='{\"historyCacheSize\":0}'><link rel=\"stylesheet\" href=\"/static/tailwind.css\"><script src=\"/static/htmx.min.js\" defer></script><script src=\"/static/admin-actions.js\" defer></script></head><body class=\"bg-slate-100 min-h-screen\"><header class=\"border-b border-slate-200 bg-white\"><nav class=\"max-w-5xl mx-auto px-4 py-3 flex items-center gap-4 text-sm\"><span class=\"font-bold\">kessai 管理</span> <a href=\"/admin/\" class=\"text-slate-700 no-underline hover:text-emerald-700\">決済一覧</a> <a href=\"/admin/events\" class=\"text-slate-700 no-underline hover:text-emerald-700\">イベントログ</a> <span id=\"breaker-badge\" class=\"ml-auto\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -86,7 +86,7 @@ func AdminLayout(title string, br breaker.State, csrfToken string) templ.Compone
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 4, "<button type=\"submit\" class=\"underline\">ログアウト</button></form></nav></header><main class=\"max-w-5xl mx-auto px-4 py-6\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 4, "<button type=\"submit\" class=\"rounded border border-slate-300 bg-white px-3 py-1 text-slate-700 hover:bg-slate-50\">ログアウト</button></form></nav></header><main class=\"max-w-5xl mx-auto px-4 py-6\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -335,14 +335,14 @@ func PaymentsTable(rows []sqlc.Payment, f PaymentFilterView) templ.Component {
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 23, "\" class=\"underline\">")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 23, "\" class=\"text-emerald-700 underline\">")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
 			var templ_7745c5c3_Var13 string
 			templ_7745c5c3_Var13, templ_7745c5c3_Err = templ.JoinStringErrs(p.ID)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `web/templates/admin.templ`, Line: 154, Col: 122}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `web/templates/admin.templ`, Line: 154, Col: 139}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var13))
 			if templ_7745c5c3_Err != nil {
@@ -446,7 +446,7 @@ func PaymentsTable(rows []sqlc.Payment, f PaymentFilterView) templ.Component {
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 34, "\" hx-target=\"#payments-table\" hx-push-url=\"true\" class=\"underline\">前へ</a> ")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 34, "\" hx-target=\"#payments-table\" hx-push-url=\"true\" class=\"text-emerald-700 underline\">前へ</a> ")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -478,7 +478,7 @@ func PaymentsTable(rows []sqlc.Payment, f PaymentFilterView) templ.Component {
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 37, "\" hx-target=\"#payments-table\" hx-push-url=\"true\" class=\"underline\">次へ</a>")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 37, "\" hx-target=\"#payments-table\" hx-push-url=\"true\" class=\"text-emerald-700 underline\">次へ</a>")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}

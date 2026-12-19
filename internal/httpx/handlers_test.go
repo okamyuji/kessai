@@ -60,7 +60,19 @@ func requirePG(t *testing.T) *pgxpool.Pool {
 	return sharedPG.Pool()
 }
 
-type stubStripe struct{ callCount int }
+type stubStripe struct {
+	callCount     int
+	retrieveCalls int
+	retrieveErr   error
+}
+
+func (s *stubStripe) RetrievePaymentIntent(_ context.Context, id string) (*stripeclient.Intent, error) {
+	s.retrieveCalls++
+	if s.retrieveErr != nil {
+		return nil, s.retrieveErr
+	}
+	return &stripeclient.Intent{ID: id, ClientSecret: "cs_retrieved_" + id, Status: "requires_payment_method"}, nil
+}
 
 func (s *stubStripe) CreatePaymentIntent(_ context.Context, req stripeclient.CreateIntentRequest) (*stripeclient.Intent, error) {
 	s.callCount++
@@ -78,7 +90,7 @@ func (s *stubStripe) Refund(context.Context, stripeclient.RefundRequest) (*strip
 	return nil, nil
 }
 
-func newServer(t *testing.T, pool *pgxpool.Pool) (*httptest.Server, *stubStripe) {
+func newServer(t *testing.T, pool *pgxpool.Pool, opts ...func(*httpx.CheckoutDeps)) (*httptest.Server, *stubStripe) {
 	t.Helper()
 	q := sqlc.New(pool)
 	store := payment.NewPGStore(pool, q)
@@ -88,6 +100,7 @@ func newServer(t *testing.T, pool *pgxpool.Pool) (*httptest.Server, *stubStripe)
 		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Queries: q,
 		UseCase: uc,
+		Stripe:  sc,
 		IDGen:   idgen.NewDefault(),
 		PubKey:  "pk_test_dummy",
 		Tokusho: templates.TokushoSnapshot{
@@ -96,8 +109,11 @@ func newServer(t *testing.T, pool *pgxpool.Pool) (*httptest.Server, *stubStripe)
 			WithdrawalAndReturns: "キャンセル不可",
 		},
 	}
+	for _, o := range opts {
+		o(&deps)
+	}
 	key := []byte("test-key-that-is-32-bytes-long!!01")
-	h := httpx.NewMux(deps, key, false /* insecureCookie */, "../../web/static")
+	h := httpx.NewMux(deps, key, "../../web/static")
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	return srv, sc
@@ -152,6 +168,15 @@ func TestGetIndex_HasCSRFAndPrice(t *testing.T) {
 	}
 	if resp.Header.Get("Content-Security-Policy") == "" {
 		t.Fatalf("CSPヘッダが無い")
+	}
+	var csrf *http.Cookie
+	for _, ck := range resp.Cookies() {
+		if ck.Name == httpx.CSRFCookieName {
+			csrf = ck
+		}
+	}
+	if csrf == nil || !csrf.Secure || !csrf.HttpOnly || csrf.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("CSRF cookieの属性が不足: %+v", csrf)
 	}
 }
 
@@ -286,7 +311,7 @@ func TestAdminLogin_FirstVisit_Succeeds(t *testing.T) {
 		PubKey: "pk_test_dummy", AdminMux: adminMux,
 	}
 	key := []byte("test-key-that-is-32-bytes-long!!01")
-	srv := httptest.NewServer(httpx.NewMux(deps, key, false, "../../web/static"))
+	srv := httptest.NewServer(httpx.NewMux(deps, key, "../../web/static"))
 	t.Cleanup(srv.Close)
 
 	c := newClient(t)
@@ -416,23 +441,7 @@ func TestGetConfirm_ShowsPaymentIntentAndCSP(t *testing.T) {
 	productID := seedProduct(t, context.Background(), pool)
 	srv, _ := newServer(t, pool)
 	c := newClient(t)
-	// 決済作成
-	getResp, err := c.Get(srv.URL + "/")
-	if err != nil {
-		t.Fatalf("GET /: %v", err)
-	}
-	defer func() { _ = getResp.Body.Close() }()
-	body, _ := io.ReadAll(getResp.Body)
-	token := extractCSRFToken(string(body))
-	form := url.Values{"product_id": {productID}, "idempotency_key": {extractIdempotencyKey(string(body))}, httpxproto.CSRFFormField: {token}}
-	req, _ := http.NewRequest("POST", srv.URL+"/checkout", strings.NewReader(form.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	postResp, err := c.Do(req)
-	if err != nil {
-		t.Fatalf("POST: %v", err)
-	}
-	defer func() { _ = postResp.Body.Close() }()
-	loc := postResp.Header.Get("Location")
+	loc := createPaymentViaCheckout(t, c, srv.URL, productID)
 
 	confResp, err := c.Get(srv.URL + loc)
 	if err != nil {
@@ -447,11 +456,71 @@ func TestGetConfirm_ShowsPaymentIntentAndCSP(t *testing.T) {
 	if !strings.Contains(s, "id=\"payment-element\"") {
 		t.Fatalf("confirm ページに payment-element が無い: %q", s[:min(400, len(s))])
 	}
-	if !strings.Contains(s, "data-client-secret=\"cs_") {
+	if !strings.Contains(s, "data-client-secret=\"cs_retrieved_pi_") {
 		t.Fatalf("confirm ページにStripeのclient_secretが無い: %q", s[:min(1000, len(s))])
 	}
 	if confResp.Header.Get("Content-Security-Policy") == "" {
 		t.Fatalf("confirm ページに CSPが無い")
+	}
+}
+
+// createPaymentViaCheckout トップページのフォームで決済を作り、/pay/{id} のパスを返す
+func createPaymentViaCheckout(t *testing.T, c *http.Client, base, productID string) string {
+	t.Helper()
+	getResp, err := c.Get(base + "/")
+	if err != nil {
+		t.Fatalf("GET /: %v", err)
+	}
+	defer func() { _ = getResp.Body.Close() }()
+	body, _ := io.ReadAll(getResp.Body)
+	form := url.Values{"product_id": {productID}, "idempotency_key": {extractIdempotencyKey(string(body))}, httpxproto.CSRFFormField: {extractCSRFToken(string(body))}}
+	req, _ := http.NewRequest("POST", base+"/checkout", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	postResp, err := c.Do(req)
+	if err != nil {
+		t.Fatalf("POST: %v", err)
+	}
+	defer func() { _ = postResp.Body.Close() }()
+	return postResp.Header.Get("Location")
+}
+
+func TestGetConfirm_PSPUnavailable_503(t *testing.T) {
+	pool := requirePG(t)
+	productID := seedProduct(t, context.Background(), pool)
+	srv, sc := newServer(t, pool)
+	c := newClient(t)
+	loc := createPaymentViaCheckout(t, c, srv.URL, productID)
+
+	sc.retrieveErr = stripeclient.ErrPSPUnavailable
+	resp, err := c.Get(srv.URL + loc)
+	if err != nil {
+		t.Fatalf("GET confirm: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(body), "/problems/psp-unavailable") {
+		t.Fatalf("status=%d body=%s", resp.StatusCode, body)
+	}
+}
+
+// PaymentIntent IDの保存後にスナップショットの保存が失敗した決済は、確認ページを出さない
+func TestGetConfirm_SnapshotMissing_DoesNotRetrieveFromStripe(t *testing.T) {
+	pool := requirePG(t)
+	productID := seedProduct(t, context.Background(), pool)
+	srv, sc := newServer(t, pool)
+	c := newClient(t)
+	loc := createPaymentViaCheckout(t, c, srv.URL, productID)
+	if _, err := pool.Exec(context.Background(), `UPDATE idempotency_keys SET response_snapshot = NULL`); err != nil {
+		t.Fatalf("clear snapshot: %v", err)
+	}
+
+	resp, err := c.Get(srv.URL + loc)
+	if err != nil {
+		t.Fatalf("GET confirm: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusInternalServerError || sc.retrieveCalls != 0 {
+		t.Fatalf("status=%d retrieveCalls=%d", resp.StatusCode, sc.retrieveCalls)
 	}
 }
 
@@ -462,11 +531,12 @@ func TestClassifyPaymentError_AllBranches(t *testing.T) {
 		name   string
 		err    error
 		status int
+		detail string
 	}{
-		{"conflict", payment.ErrIdempotencyConflict, 409},
-		{"in-progress", payment.ErrIdempotencyInProgress, 409},
-		{"psp-unavailable", stripeclient.ErrPSPUnavailable, 503},
-		{"internal", errors.New("unknown"), 500},
+		{"conflict", payment.ErrIdempotencyConflict, 409, "同じ冪等キーで内容の異なる要求が送られた"},
+		{"in-progress", payment.ErrIdempotencyInProgress, 409, "同じ冪等キーの先行処理がまだ終わっていない"},
+		{"psp-unavailable", stripeclient.ErrPSPUnavailable, 503, "決済代行が一時的に利用できない。時間を置いて再試行する"},
+		{"internal", errors.New("unknown"), 500, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -475,6 +545,9 @@ func TestClassifyPaymentError_AllBranches(t *testing.T) {
 			httpx.TranslatePaymentErrorForTest(rec, slog.New(slog.NewTextHandler(io.Discard, nil)), tc.err)
 			if rec.Code != tc.status {
 				t.Fatalf("status=%d want %d", rec.Code, tc.status)
+			}
+			if tc.detail != "" && !strings.Contains(rec.Body.String(), `"detail":"`+tc.detail+`"`) {
+				t.Fatalf("body=%s want detail %q", rec.Body.String(), tc.detail)
 			}
 		})
 	}
@@ -522,4 +595,44 @@ func extractCSRFToken(html string) string {
 		return ""
 	}
 	return html[j : j+k]
+}
+
+// allowN 先頭n回だけ許し、渡された鍵を記録する
+type allowN struct {
+	n    int
+	keys []string
+}
+
+func (l *allowN) Allow(key string) bool {
+	l.keys = append(l.keys, key)
+	return len(l.keys) <= l.n
+}
+
+// TestPSPRoutes_RateLimitedByClientIP Stripeを呼ぶ公開ルートが送信元IPごとに制限され、超えたらStripeを呼ばずに429を返すことを検証する
+func TestPSPRoutes_RateLimitedByClientIP(t *testing.T) {
+	pool := requirePG(t)
+	productID := seedProduct(t, context.Background(), pool)
+	lim := &allowN{n: 1}
+	srv, sc := newServer(t, pool, func(d *httpx.CheckoutDeps) { d.PSPLimiter = lim })
+	c := newClient(t)
+	loc := createPaymentViaCheckout(t, c, srv.URL, productID)
+	if loc == "" {
+		t.Fatalf("1回目のPOST /checkoutが通らない")
+	}
+
+	resp, err := c.Get(srv.URL + loc)
+	if err != nil {
+		t.Fatalf("GET confirm: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusTooManyRequests || !strings.Contains(string(body), "/problems/rate-limited") {
+		t.Fatalf("status=%d body=%s", resp.StatusCode, body)
+	}
+	if sc.retrieveCalls != 0 {
+		t.Fatalf("制限中にStripeを呼んだ: %d", sc.retrieveCalls)
+	}
+	if strings.Join(lim.keys, ",") != "127.0.0.1,127.0.0.1" {
+		t.Fatalf("鍵=%v", lim.keys)
+	}
 }

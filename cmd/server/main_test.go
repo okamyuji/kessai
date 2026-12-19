@@ -2,16 +2,24 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/okamyuji/kessai/internal/admin"
+	"github.com/okamyuji/kessai/internal/httpx"
 	"github.com/okamyuji/kessai/internal/payment/stripeclient"
 	"github.com/okamyuji/kessai/internal/platform/breaker"
 	"github.com/okamyuji/kessai/internal/platform/config"
 	"github.com/okamyuji/kessai/internal/platform/money"
+	"github.com/okamyuji/kessai/internal/platform/sqlc"
+	"github.com/okamyuji/kessai/internal/testsupport/pgcontainer"
 )
 
 func TestNewStripeClientUsesConfiguredMockURL(t *testing.T) {
@@ -85,5 +93,76 @@ func TestNewAdminMuxRoutesEventsStreamToSSEHandler(t *testing.T) {
 	mux.ServeHTTP(httptest.NewRecorder(), req)
 	if !eventsCalled {
 		t.Fatal("ログイン済みの GET /events/stream はSSEハンドラへ届くべき")
+	}
+}
+
+type pathLogger struct{ paths []any }
+
+func (l *pathLogger) Info(_ string, args ...any) { l.paths = append(l.paths, args...) }
+
+func TestRunMigrations_SkipsMissingConfiguredPathAndUsesRepositoryDir(t *testing.T) {
+	ctx := context.Background()
+	pg, err := pgcontainer.Start(ctx)
+	if err != nil {
+		t.Skipf("PostgreSQLコンテナを起動できない: %v", err)
+	}
+	t.Cleanup(func() { _ = pg.Stop(ctx) })
+	t.Setenv("KESSAI_MIGRATIONS_PATH", filepath.Join(t.TempDir(), "missing"))
+	t.Chdir("../..")
+
+	lg := &pathLogger{}
+	if err := runMigrations(pg.DSN(), lg); err != nil {
+		t.Fatalf("runMigrations: %v", err)
+	}
+	if len(lg.paths) != 2 || lg.paths[1] != "db/migrations" {
+		t.Fatalf("適用したパス: %v", lg.paths)
+	}
+}
+
+func TestRunMigrations_ReturnsErrorWhenNoCandidateExists(t *testing.T) {
+	t.Setenv("KESSAI_MIGRATIONS_PATH", filepath.Join(t.TempDir(), "missing"))
+	t.Chdir(t.TempDir())
+
+	lg := &pathLogger{}
+	if err := runMigrations("postgres://127.0.0.1:1/none?sslmode=disable", lg); err == nil {
+		t.Fatal("候補がすべて無いのにエラーを返さない")
+	}
+	if len(lg.paths) != 0 {
+		t.Fatalf("適用していないのにログを出した: %v", lg.paths)
+	}
+}
+
+func TestNewPublicHandler_limits_pay_route_per_client_ip(t *testing.T) {
+	lim, ok := withPSPLimiter(httpx.CheckoutDeps{}).PSPLimiter.(*admin.RateLimiter)
+	if !ok {
+		t.Fatal("PSPLimiterが未設定")
+	}
+	if w, n := lim.Limits(); w != time.Minute || n != 30 {
+		t.Fatalf("上限は1分30回: %v %d", w, n)
+	}
+	// 接続できないDBでも制限の判定はDBより前なので、31回目だけが429になる
+	pool, err := pgxpool.New(context.Background(), "postgres://kessai@127.0.0.1:1/kessai?connect_timeout=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	h := newPublicHandler(httpx.CheckoutDeps{Logger: slog.New(slog.DiscardHandler), Queries: sqlc.New(pool)}, []byte(strings.Repeat("k", 32)))
+	for i := 1; i <= 31; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/pay/p1", nil)
+		req.RemoteAddr = "198.51.100.7:1234"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if limited := rec.Code == http.StatusTooManyRequests; limited != (i == 31) {
+			t.Fatalf("%d回目: status=%d", i, rec.Code)
+		}
+	}
+}
+
+func TestLoginLimiters_use_account_and_ip_limits(t *testing.T) {
+	if w, n := newLoginLimiter().Limits(); w != 15*time.Minute || n != 5 {
+		t.Errorf("アカウント単位は15分5回: %v %d", w, n)
+	}
+	if w, n := newLoginIPLimiter().Limits(); w != 15*time.Minute || n != 20 {
+		t.Errorf("IP単位は15分20回: %v %d", w, n)
 	}
 }

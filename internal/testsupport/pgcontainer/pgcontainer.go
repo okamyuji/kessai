@@ -70,7 +70,7 @@ func Start(ctx context.Context) (*Container, error) {
 		"postgres:18.7-alpine",
 		tcpg.WithDatabase("kessai_test"),
 		tcpg.WithUsername("kessai"),
-		tcpg.WithPassword("kessai_test"), // #nosec G101 -- テスト専用の固定値
+		tcpg.WithPassword("kessai_test"),
 		testcontainers.WithWaitStrategy(
 			wait.ForLog("database system is ready to accept connections").
 				WithOccurrence(2).

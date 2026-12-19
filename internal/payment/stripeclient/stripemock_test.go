@@ -2,10 +2,8 @@ package stripeclient_test
 
 import (
 	"context"
-	"net/http"
 	"os"
 	"testing"
-	"time"
 
 	stripe "github.com/stripe/stripe-go/v87"
 
@@ -15,20 +13,13 @@ import (
 )
 
 // stripe-mock 統合テスト。docker composeでstripe-mockを起動してから実行します。
-// KESSAI_STRIPE_MOCK_URL 未設定ならスキップします。
+// KESSAI_STRIPE_MOCK_URL 未設定ならスキップします。設定したのにstripe-mockが止まっていれば、各テストが接続エラーで失敗します。
 func stripeMockURL(t *testing.T) string {
 	t.Helper()
 	url := os.Getenv("KESSAI_STRIPE_MOCK_URL")
 	if url == "" {
 		t.Skip("KESSAI_STRIPE_MOCK_URL 未設定のためスキップ")
 	}
-	// 疎通確認
-	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get(url + "/v1/customers") // #nosec G704,G107 -- テスト用のstripe-mock（環境変数指定）
-	if err != nil {
-		t.Skipf("stripe-mock未起動 (%v)", err)
-	}
-	_ = resp.Body.Close()
 	return url
 }
 

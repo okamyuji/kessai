@@ -37,6 +37,8 @@ test.describe("checkout flow", () => {
     await page.getByRole("button", { name: /カード情報の入力へ進む/ }).click();
     await expect(page).toHaveURL(/\/pay\/[0-9A-HJKMNP-TV-Z]{26}/);
     await expect(page.locator("#payment-element")).toBeVisible();
+    // client_secretが正しく渡ると、StripeがPayment Elementのiframeを差し込む
+    await expect(page.locator("#payment-element iframe").first()).toBeVisible({ timeout: 30_000 });
   });
 
   test("同一ページからの二重クリックでも決済は1件のみ生成される", async ({ page, context }) => {

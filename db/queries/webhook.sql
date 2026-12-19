@@ -1,7 +1,8 @@
 -- name: TryInsertWebhookEvent :one
 -- stripe_event_idのUNIQUE制約で再配信を冪等化する。競合時は0行を返す
+-- client_secretはStripeが保存しないよう求めているので、payloadから外して保存する
 INSERT INTO webhook_events (id, stripe_event_id, event_type, payload)
-VALUES ($1, $2, $3, $4)
+VALUES ($1, $2, $3, sqlc.arg(payload)::jsonb #- '{data,object,client_secret}')
 ON CONFLICT (stripe_event_id) DO NOTHING
 RETURNING id, stripe_event_id, event_type, payload, status, received_at, processed_at;
 

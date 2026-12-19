@@ -81,21 +81,10 @@ func Load() (Config, error) {
 		AdminInitialPassword:  get("ADMIN_INITIAL_PASSWORD", false), // 初期作成時のみ必須
 		SessionSigningKey:     get("SESSION_SIGNING_KEY", true),
 	}
-	invalid = append(invalid, invalidValues(cfg)...)
 
+	invalid = append(invalid, invalidValues(cfg)...)
 	if len(missing) > 0 || len(invalid) > 0 {
-		var b strings.Builder
-		b.WriteString("config: ")
-		if len(missing) > 0 {
-			fmt.Fprintf(&b, "必須欠落 [%s]", strings.Join(missing, ", "))
-		}
-		if len(invalid) > 0 {
-			if b.Len() > len("config: ") {
-				b.WriteString(" / ")
-			}
-			fmt.Fprintf(&b, "不正値 [%s]", strings.Join(invalid, ", "))
-		}
-		return Config{}, errors.New(b.String())
+		return Config{}, loadError(missing, invalid)
 	}
 	return cfg, nil
 }
@@ -116,6 +105,21 @@ func invalidValues(cfg Config) []string {
 		invalid = append(invalid, "SESSION_SIGNING_KEY(例の値のまま。openssl rand -hex 32 で生成する)")
 	}
 	return invalid
+}
+
+func loadError(missing, invalid []string) error {
+	var b strings.Builder
+	b.WriteString("config: ")
+	if len(missing) > 0 {
+		fmt.Fprintf(&b, "必須欠落 [%s]", strings.Join(missing, ", "))
+	}
+	if len(invalid) > 0 {
+		if len(missing) > 0 {
+			b.WriteString(" / ")
+		}
+		fmt.Fprintf(&b, "不正値 [%s]", strings.Join(invalid, ", "))
+	}
+	return errors.New(b.String())
 }
 
 func firstNonEmpty(a, b string) string {

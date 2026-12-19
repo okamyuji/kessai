@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 
 	stripe "github.com/stripe/stripe-go/v87"
 
@@ -21,6 +22,8 @@ import (
 type Client interface {
 	CreatePaymentIntent(ctx context.Context, req CreateIntentRequest) (*Intent, error)
 	CapturePaymentIntent(ctx context.Context, req CaptureRequest) (*Intent, error)
+	// RetrievePaymentIntent 保存しないclient_secretを、表示のたびにStripeから取り直します
+	RetrievePaymentIntent(ctx context.Context, id string) (*Intent, error)
 	Refund(ctx context.Context, req RefundRequest) (*Refund, error)
 }
 
@@ -73,6 +76,10 @@ type realClient struct {
 	br  *breaker.Breaker
 }
 
+// stripe-goの既定ロガーは402以外のエラー応答をstderrに書き、client_secret以外の購入者の情報を伏せない。
+// 同じエラーはwithoutIntentsで伏せた形でアプリのログに残るので、SDK自身のログは止める。
+func init() { stripe.DefaultLeveledLogger = &stripe.LeveledLogger{Level: stripe.LevelNull} }
+
 // New APIキーとBreakerからClientを構築します
 func New(secretKey string, br *breaker.Breaker) Client {
 	return &realClient{api: stripe.NewClient(secretKey), br: br}
@@ -90,7 +97,7 @@ func (c *realClient) CreatePaymentIntent(ctx context.Context, req CreateIntentRe
 	}
 	derived, err := idempotency.Derive(req.IdempotencyMaster, idempotency.OpCreate, 0)
 	if err != nil {
-		permit.Failure()
+		permit.Ignore()
 		return nil, fmt.Errorf("stripeclient: idempotency: %w", err)
 	}
 	amount := req.Amount.Int64()
@@ -105,11 +112,10 @@ func (c *realClient) CreatePaymentIntent(ctx context.Context, req CreateIntentRe
 	}
 	params.SetIdempotencyKey(derived)
 	pi, err := c.api.V1PaymentIntents.Create(ctx, params)
+	report(permit, err)
 	if err != nil {
-		permit.Failure()
-		return nil, fmt.Errorf("stripeclient: PaymentIntent作成失敗: %w", err)
+		return nil, fmt.Errorf("stripeclient: PaymentIntent作成失敗: %w", withoutIntents(err))
 	}
-	permit.Success()
 	return intentFromStripe(pi), nil
 }
 
@@ -120,18 +126,30 @@ func (c *realClient) CapturePaymentIntent(ctx context.Context, req CaptureReques
 	}
 	derived, err := idempotency.Derive(req.IdempotencyMaster, idempotency.OpCapture, 0)
 	if err != nil {
-		permit.Failure()
+		permit.Ignore()
 		return nil, fmt.Errorf("stripeclient: idempotency: %w", err)
 	}
 	amount := req.Amount.Int64()
 	params := &stripe.PaymentIntentCaptureParams{AmountToCapture: &amount}
 	params.SetIdempotencyKey(derived)
 	pi, err := c.api.V1PaymentIntents.Capture(ctx, req.PaymentIntentID, params)
+	report(permit, err)
 	if err != nil {
-		permit.Failure()
-		return nil, fmt.Errorf("stripeclient: Capture失敗: %w", err)
+		return nil, fmt.Errorf("stripeclient: Capture失敗: %w", withoutIntents(err))
 	}
-	permit.Success()
+	return intentFromStripe(pi), nil
+}
+
+func (c *realClient) RetrievePaymentIntent(ctx context.Context, id string) (*Intent, error) {
+	permit, err := c.br.Allow()
+	if err != nil {
+		return nil, ErrPSPUnavailable
+	}
+	pi, err := c.api.V1PaymentIntents.Retrieve(ctx, id, nil)
+	report(permit, err)
+	if err != nil {
+		return nil, fmt.Errorf("stripeclient: PaymentIntent取得失敗: %w", withoutIntents(err))
+	}
 	return intentFromStripe(pi), nil
 }
 
@@ -154,7 +172,7 @@ func (c *realClient) Refund(ctx context.Context, req RefundRequest) (*Refund, er
 	}
 	derived, err := idempotency.Derive(req.IdempotencyMaster, idempotency.OpRefund, req.RefundSeq)
 	if err != nil {
-		permit.Failure()
+		permit.Ignore()
 		return nil, fmt.Errorf("stripeclient: idempotency: %w", err)
 	}
 	amount := req.Amount.Int64()
@@ -165,17 +183,46 @@ func (c *realClient) Refund(ctx context.Context, req RefundRequest) (*Refund, er
 	}
 	params.SetIdempotencyKey(derived)
 	rf, err := c.api.V1Refunds.Create(ctx, params)
+	report(permit, err)
 	if err != nil {
-		permit.Failure()
-		return nil, fmt.Errorf("stripeclient: Refund失敗: %w", err)
+		return nil, fmt.Errorf("stripeclient: Refund失敗: %w", withoutIntents(err))
 	}
-	permit.Success()
 	return &Refund{
 		ID:              rf.ID,
 		Status:          string(rf.Status),
 		AmountJPY:       rf.Amount,
 		PaymentIntentID: piIDFrom(rf.PaymentIntent),
 	}, nil
+}
+
+// withoutIntents Stripeのエラーから、client_secretを含むPaymentIntentとSetupIntent、購入者の情報を含むPaymentMethodとSourceを外した写しを返します。
+// stripe.ErrorのError()は構造体全体をJSONで書き出すので、そのまま包むとログにclient_secretが出ます。
+func withoutIntents(err error) error {
+	var se *stripe.Error
+	if !errors.As(err, &se) {
+		return err
+	}
+	cp := *se
+	cp.PaymentIntent, cp.SetupIntent, cp.PaymentMethod, cp.Source = nil, nil, nil, nil
+	return &cp
+}
+
+// report Stripe呼び出しの結果をブレーカーへ報告します。
+// 4xx（429を除く）はStripeが正常に応答した要求の誤りなので成功に数えます。
+// 429はStripeが控えるよう求めている合図なので失敗に数えます。
+// 呼び出し側の取り消しはStripeの状態を表さないので数えません。
+func report(permit *breaker.Permit, err error) {
+	var se *stripe.Error
+	switch {
+	case err == nil:
+		permit.Success()
+	case errors.Is(err, context.Canceled):
+		permit.Ignore()
+	case errors.As(err, &se) && se.HTTPStatusCode >= 400 && se.HTTPStatusCode < 500 && se.HTTPStatusCode != http.StatusTooManyRequests:
+		permit.Success()
+	default:
+		permit.Failure()
+	}
 }
 
 func intentFromStripe(pi *stripe.PaymentIntent) *Intent {

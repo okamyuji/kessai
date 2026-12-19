@@ -72,6 +72,10 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Goth
 .text-amber-800 { color: #92400e; }
 .bg-emerald-100 { background: #d1fae5; }
 .text-emerald-800 { color: #065f46; }
+.text-emerald-700 { color: #047857; }
+.no-underline { text-decoration: none; }
+.hover\:text-emerald-700:hover { color: #047857; }
+.hover\:bg-slate-50:hover { background-color: #f8fafc; }
 @media (min-width: 640px) {
   .sm\:grid-cols-3 { grid-template-columns: 1fr 2fr; }
   .sm\:col-span-1, .sm\:col-span-2 { }

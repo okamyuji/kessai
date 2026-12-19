@@ -172,3 +172,28 @@ func TestLoad_RejectsExampleAdminInitialPassword(t *testing.T) {
 		t.Fatalf("エラーにパスワードの値を含めてはいけない: %v", err)
 	}
 }
+
+func TestLoad_ErrorMessageListsMissingAndInvalidSeparately(t *testing.T) {
+	cases := map[string]struct {
+		unset   string
+		capture string
+		want    string
+	}{
+		"欠落だけ":   {unset: "ADMIN_EMAIL", capture: "manual", want: "config: 必須欠落 [ADMIN_EMAIL]"},
+		"不正値だけ":  {capture: "bogus", want: "config: 不正値 [CAPTURE_MODE]"},
+		"欠落と不正値": {unset: "ADMIN_EMAIL", capture: "bogus", want: "config: 必須欠落 [ADMIN_EMAIL] / 不正値 [CAPTURE_MODE]"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			setEnv(t, fullEnv)
+			t.Setenv("CAPTURE_MODE", tc.capture)
+			if tc.unset != "" {
+				t.Setenv(tc.unset, "")
+			}
+			_, err := config.Load()
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("err=%v want %q", err, tc.want)
+			}
+		})
+	}
+}

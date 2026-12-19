@@ -68,7 +68,7 @@ Stripeサンドボックス（Webhook はStripe CLIでローカル転送）
 | open | - | half_open | - | - |
 | half_open | - | - | closed | open |
 
-閾値は設定値とします（既定: 直近10回中5回失敗でopen、open保持30秒、half_openの試行1回）。ブレーカー状態は管理画面の全画面のヘッダに表示し、イベントログ画面ではSSEの更新に合わせて表示し直します（FR-C3）。
+閾値は設定値とします（既定: 直近10回中5回失敗でopen、open保持30秒、half_openの試行1回）。失敗に数えるのは、Stripeの429と5xx、タイムアウトなどの通信の失敗です。4xx（429を除く）はStripeが正常に応答した要求の誤りなので成功に数え、呼び出し側の取り消しは数えません。ブレーカー状態は管理画面の全画面のヘッダに表示し、イベントログ画面ではSSEの更新に合わせて表示し直します（FR-C3）。
 
 ## 3. データモデル
 
@@ -97,12 +97,12 @@ Stripeサンドボックス（Webhook はStripe CLIでローカル転送）
 
 1. 購入者が最終確認画面（特商法6項目表示、FR-D2）で購入を確定します。
 2. API層が冪等性キーを発行し`idempotency_keys`へINSERTし、同一トランザクションで`payments`をcreatedでINSERTしてコミットします。一意制約違反なら保存済み応答（`response_snapshot`）を返して終了し、未確定（`response_snapshot`がNULL）なら「処理中」の409を返します（5章）。
-3. API層が同一リクエスト内でStripe PaymentIntent作成をCircuit Breaker経由・派生キー`{key}:create`付きで同期呼び出しし、得た`client_secret`を`response_snapshot`へ保存してブラウザへ返します。3DS確認（FR-A3）にはこの同期返却が必須です。タイムアウト時は同一派生キーで再送し、結果のみを取得します。
+3. API層が同一リクエスト内でStripe PaymentIntent作成をCircuit Breaker経由・派生キー`{key}:create`付きで同期呼び出しし、得たPaymentIntent IDを`payments`へ、決済IDと状態を`response_snapshot`へ保存します。`client_secret`はStripeが保存しないよう求めているので保存せず、決済確認ページ（`/pay/{id}`）が表示のたびにPaymentIntent IDでStripeから取り直してブラウザへ渡します。3DS確認（FR-A3）にはこの`client_secret`が必須です。タイムアウト時は同一派生キーで再送し、結果のみを取得します。
 4. Circuit Breakerがopenの場合と、half_openで試行が走っている間は、Stripeを呼ばずに`psp-unavailable`（503、5章）を返します。BreakerがclosedのままStripe呼び出しが失敗した場合は`internal`（500、再試行可）を返します。どちらの場合も予約した冪等性キーには応答が残らないので、同じフォームを送り直すとキーの有効期限まで`idempotency-in-progress`（409）になります。購入者は購入ページを開き直し、新しいキーで再試行します。`payments`行はcreatedのまま残り、`checkout_expiry_minutes`経過でhousekeepingが失効させます。
 5. ブラウザはStripeのトークン化フォームで3DS認証を含む確認を完了します。
 6. 結果はWebhook（2.1.1の対応表）で受信し、状態遷移と台帳記帳をOutbox経由で行います。Webhook受信後の後続処理（状態遷移、台帳記帳、SSE配信）が非同期・リトライ可能な部分です。
 
-PaymentIntent作成を同期にするのは`client_secret`の返却がチェックアウト継続の前提だからです。キャプチャと返金のAPI呼び出しも管理者応答に結果を返すため同期です（キャプチャはFR-A2の管理画面操作、返金は4.5節、判断はADR-0018）。Webhook受信後の後続処理はOutbox経由の非同期で、Stripe障害からの復旧後に自動で追いつきます（NFR-2）。
+PaymentIntent作成を同期にするのは、決済確認ページが`client_secret`を取り直すためのPaymentIntent IDがチェックアウト継続の前提だからです。キャプチャと返金のAPI呼び出しも管理者応答に結果を返すため同期です（キャプチャはFR-A2の管理画面操作、返金は4.5節、判断はADR-0018）。Webhook受信後の後続処理はOutbox経由の非同期で、Stripe障害からの復旧後に自動で追いつきます（NFR-2）。
 
 ### 4.2 Webhook受信（FR-B2）
 
@@ -124,10 +124,11 @@ Webhookの順序逆転で遷移テーブル違反になった場合、対象`pay
 ### 4.5 返金（FR-B1、FR-C2）
 
 1. 管理者が決済詳細画面の返金フォームで金額・理由を入力し、確認ダイアログで確定します（CSRFトークン必須、NFR-5）。
-2. 遷移テーブルで`RefundPartial`/`RefundFull`の可否と金額上限を検証し、`audit_logs`へ操作を記録します（FR-D5）。
+2. 返金累計と台帳の返金行数を読み、金額が残額以内かを検証します。
 3. 返金連番を台帳の返金行数から決定的に導出し、派生キー`{payment_id}:refund:{返金連番}`でStripeの返金APIを同期呼び出しします（ADR-0007）。
-4. Stripe成功後、同一DBトランザクションで`refunded_jpy`加算・状態遷移・台帳記帳（refunds勘定、`transfer_id`は`{payment_id}:refund:{返金連番}`）・監査ログ記録を反映します。
+4. Stripe成功後、同一DBトランザクションで台帳記帳（refunds勘定、`transfer_id`は`{payment_id}:refund:{返金連番}`）、`refunded_jpy`加算、遷移テーブルによる状態遷移（`RefundPartial`/`RefundFull`）、監査ログ記録の順に反映します。同じ`transfer_id`がすでにあれば、同じ返金が先に記録済みなので残りを飛ばします。許されない状態なら遷移でトランザクションごと取り消します。
 5. Stripe成功後にDB反映が失敗した場合、再実行では台帳が未記帳のため同じ返金連番と同じ派生キーが導出され、Stripe側の冪等性で二重返金を防ぎます。
+6. フォームは画面を開いた時点の返金累計（`refunded_jpy`）を送り、サーバーはStripeを呼ぶ前に今の累計と比べます。異なれば`invalid-transition`（409）で画面を開き直すよう求めます。Stripe成功後に応答だけが届かず、管理者が同じ画面から送り直した返金が、次の返金連番で二重に確定するのを防ぐためです。累計と返金連番は1つのSQL文で読み、同じスナップショットに揃えます。別々に読むとその合間に先行の返金が確定したとき、照合を通った要求が次の返金連番で送られるためです。
 
 ## 5. エラー設計（ADR-0012）
 
@@ -141,17 +142,18 @@ JSON APIのエラーは`application/problem+json`で返します。type URIカ�
 | /problems/refund-exceeds-amount | 422 | 返金累計が取引金額を超過 | false |
 | /problems/psp-unavailable | 503 | Circuit Breakerがopen、またはhalf_openで試行中 | true |
 | /problems/validation | 400 | 入力検証エラー | false |
-| /problems/rate-limited | 429 | ログイン試行のレート制限超過 | true |
+| /problems/rate-limited | 429 | ログイン試行、またはStripeを呼ぶ公開ルートのレート制限超過 | true |
 | /problems/unauthorized | 401 | 未認証 | false |
 | /problems/internal | 500 | 分類できない内部エラー（Breakerがclosedのまま失敗したStripe呼び出しを含む） | true |
 
-`detail`には内部情報（SQL、スタックトレース、Stripeの生エラー）を含めません。htmxへ返す画面断片のエラーは部分テンプレートで表現し、この形式の対象外です。
+`detail`には内部情報（SQL、スタックトレース、Stripeの生エラー）を含めません。管理画面の返金とキャプチャは、htmxからの要求にもこの形式で返し、画面のスクリプトが`detail`を表示します。
 
 ## 6. セキュリティ設計（FR-D1・D3・D4、NFR-5）
 
-- 決済ページはCSP（`script-src`をStripeドメインと自ドメインに限定）とSubresource Integrityを設定します。
+- 決済ページはCSP（`script-src`をStripeドメインと自ドメインに限定）を設定します。Stripe.jsは同じURLのまま修正が配信されるので、`integrity`は付けません。htmxは自ドメインから配信します。
 - 全POSTフォームにCSRFトークンを埋め込みます。セッションCookieはHttpOnly・Secure・SameSite=Laxです。
-- ログイン試行はアカウント単位・IP単位でレート制限します。既定値はアカウント単位で15分間に5回失敗、IP単位で15分間に20回失敗までとし、超過は429を返します。
+- ログイン試行はアカウント単位・IP単位でレート制限します。既定値はアカウント単位で15分間に5回、IP単位で15分間に20回までとし、成功した試行も数えます。各単位の上限で拒んだ試行は、その単位では数えません。アカウント単位で拒んだ試行は、IP単位では数えます。超過は429を返します。
+- Stripeを呼ぶ公開ルート（`POST /checkout`と`GET /pay/{payment_id}`）は、送信元IPごとに1分間に30回までとし、超過は429を返します。未認証の連打でStripeのレート制限に当たり、ほかの購入者や管理画面の操作まで止まるのを防ぐためです。送信元IPは、ALBが`X-Forwarded-For`の末尾に足した値を使います。
 - ログにはカード情報が存在し得ない構成ですが、Stripeのレスポンスを生ログ出力しない方針を静的解析（ログ関数のラッパー経由強制）で担保します。
 - シークレットは起動時検証し、欠落キー名のみをエラー表示します（FR-D4）。
 
@@ -173,7 +175,7 @@ JSON APIのエラーは`application/problem+json`で返します。type URIカ�
 
 ## 8. 運用（ADR-0015）
 
-- 起動は`docker compose up`と`stripe listen --forward-to localhost:8080/webhooks/stripe`の2コマンドです。
+- 起動は`make up`でPostgreSQLとstripe-mockを立ち上げてから`go run ./cmd/server`を実行します。Stripeのテストモードで確かめるときは、`stripe listen --events payment_intent.amount_capturable_updated,payment_intent.succeeded,payment_intent.payment_failed,payment_intent.canceled --forward-to <HTTP_ADDR>/webhooks/stripe`でWebhookを転送します。
 - 本番化する場合の差分はTLS終端、マネージドPostgreSQLとバックアップ、シークレットマネージャ、Webhookエンドポイントの公開URL化、レート制限の外部化です。本書の範囲では設計しません。
 
 ## 9. 第3段階拡張の実装パス（要件化前の設計メモ）

@@ -25,9 +25,11 @@ type Querier interface {
 	GetPayment(ctx context.Context, id string) (Payment, error)
 	GetPaymentForUpdate(ctx context.Context, id string) (Payment, error)
 	GetProduct(ctx context.Context, id string) (Product, error)
+	// 返金累計と返金の件数を1つの文で読み、同じスナップショットに揃える
+	GetRefundState(ctx context.Context, id string) (GetRefundStateRow, error)
 	InsertAuditLog(ctx context.Context, arg InsertAuditLogParams) error
 	// transfer_id + side の複合UNIQUE制約により、Outboxリトライ再実行では二重記帳を防ぐ
-	InsertLedgerEntry(ctx context.Context, arg InsertLedgerEntryParams) error
+	InsertLedgerEntry(ctx context.Context, arg InsertLedgerEntryParams) (int64, error)
 	InsertPaymentTransition(ctx context.Context, arg InsertPaymentTransitionParams) error
 	ListAuditLogs(ctx context.Context, limit int32) ([]AuditLog, error)
 	ListAuditLogsBySubject(ctx context.Context, arg ListAuditLogsBySubjectParams) ([]AuditLog, error)
@@ -52,6 +54,7 @@ type Querier interface {
 	// 冪等性キー行を挿入する。既存キーとの競合時は0行を返す（呼び出し側でGetIdempotencyを実行して結果を返却する）
 	TryInsertIdempotency(ctx context.Context, arg TryInsertIdempotencyParams) (IdempotencyKey, error)
 	// stripe_event_idのUNIQUE制約で再配信を冪等化する。競合時は0行を返す
+	// client_secretはStripeが保存しないよう求めているので、payloadから外して保存する
 	TryInsertWebhookEvent(ctx context.Context, arg TryInsertWebhookEventParams) (WebhookEvent, error)
 	UpdatePaymentState(ctx context.Context, arg UpdatePaymentStateParams) (Payment, error)
 	UpsertProduct(ctx context.Context, arg UpsertProductParams) error

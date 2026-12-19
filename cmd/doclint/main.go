@@ -4,6 +4,8 @@ package main
 
 import (
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -40,12 +42,7 @@ var (
 	}
 )
 
-func lintFile(path string) []finding {
-	// このツールは開発用のドキュメントLintであり、pathはfilepath.Walkから来る信頼された値
-	data, err := os.ReadFile(path) // #nosec G304 -- 開発用ツール、ユーザ入力を直接受け取らない
-	if err != nil {
-		return []finding{{"Critical", path, 0, "読み取り失敗: " + err.Error()}}
-	}
+func lintFile(path string, data []byte) []finding {
 	var fs []finding
 	inFence := false
 	for i, line := range strings.Split(string(data), "\n") {
@@ -81,34 +78,58 @@ func lintFile(path string) []finding {
 	return fs
 }
 
-func main() {
-	root := "docs"
-	if len(os.Args) > 1 {
-		root = os.Args[1]
+// lintTree root配下の.mdを検査します。os.Rootで開くので、root外を指すシンボリックリンクは読みません。
+func lintTree(root string) ([]finding, error) {
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
 	}
+	defer func() { _ = r.Close() }()
+	fsys := r.FS()
 	var all []finding
-	// 開発用ツールとして、rootはos.Argsから来る想定
-	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error { // #nosec G703 -- 開発用ツール
+	err = fs.WalkDir(fsys, ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if !info.IsDir() && strings.HasSuffix(path, ".md") {
-			all = append(all, lintFile(path)...)
+		if d.IsDir() || !strings.HasSuffix(name, ".md") {
+			return nil
 		}
+		path := filepath.Join(root, name)
+		data, err := fs.ReadFile(fsys, name)
+		if err != nil {
+			all = append(all, finding{"Critical", path, 0, "読み取り失敗: " + err.Error()})
+			return nil
+		}
+		all = append(all, lintFile(path, data)...)
 		return nil
 	})
+	return all, err
+}
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// run 終了コードを返します。Critical/Highがあれば1、走査に失敗すれば2です。
+func run(args []string, stdout, stderr io.Writer) int {
+	root := "docs"
+	if len(args) > 0 {
+		root = args[0]
+	}
+	all, err := lintTree(root)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "walk error:", err)
-		os.Exit(2)
+		_, _ = fmt.Fprintln(stderr, "walk error:", err)
+		return 2
 	}
 	counts := map[string]int{}
 	for _, f := range all {
 		counts[f.severity]++
-		fmt.Printf("[%s] %s:%d %s\n", f.severity, f.path, f.line, f.message)
+		_, _ = fmt.Fprintf(stdout, "[%s] %s:%d %s\n", f.severity, f.path, f.line, f.message)
 	}
-	fmt.Printf("Critical %d / High %d / Medium %d / Low %d\n",
+	_, _ = fmt.Fprintf(stdout, "Critical %d / High %d / Medium %d / Low %d\n",
 		counts["Critical"], counts["High"], counts["Medium"], counts["Low"])
 	if counts["Critical"] > 0 || counts["High"] > 0 {
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }

@@ -3,12 +3,15 @@ package admin_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -77,23 +80,51 @@ type stubStripeRefund struct {
 	err      error
 	seqs     []int
 	captures []stripeclient.CaptureRequest
+	// afterSuccess Stripe成功を返す直前に呼ぶ（ブラウザ切断の再現用）
+	afterSuccess func()
+	// during Stripeの呼び出し中に呼ぶ。そのあと渡されたctxが取り消されていれば、stripe-goと同じくctxのエラーを返す
+	during func()
+}
+
+func (s *stubStripeRefund) inFlight(ctx context.Context) error {
+	if s.during != nil {
+		s.during()
+	}
+	return ctx.Err()
+}
+
+func (s *stubStripeRefund) succeeded() {
+	if s.afterSuccess != nil {
+		s.afterSuccess()
+	}
 }
 
 func (*stubStripeRefund) CreatePaymentIntent(context.Context, stripeclient.CreateIntentRequest) (*stripeclient.Intent, error) {
 	return &stripeclient.Intent{ID: "pi_test", ClientSecret: "cs_test", Status: "requires_confirmation"}, nil
 }
-func (s *stubStripeRefund) CapturePaymentIntent(_ context.Context, req stripeclient.CaptureRequest) (*stripeclient.Intent, error) {
+func (*stubStripeRefund) RetrievePaymentIntent(context.Context, string) (*stripeclient.Intent, error) {
+	return nil, nil
+}
+func (s *stubStripeRefund) CapturePaymentIntent(ctx context.Context, req stripeclient.CaptureRequest) (*stripeclient.Intent, error) {
 	s.captures = append(s.captures, req)
 	if s.err != nil {
 		return nil, s.err
 	}
+	if err := s.inFlight(ctx); err != nil {
+		return nil, err
+	}
+	s.succeeded()
 	return &stripeclient.Intent{ID: req.PaymentIntentID, Status: "succeeded", AmountJPY: req.Amount.Int64()}, nil
 }
-func (s *stubStripeRefund) Refund(_ context.Context, req stripeclient.RefundRequest) (*stripeclient.Refund, error) {
+func (s *stubStripeRefund) Refund(ctx context.Context, req stripeclient.RefundRequest) (*stripeclient.Refund, error) {
 	s.seqs = append(s.seqs, req.RefundSeq)
 	if s.err != nil {
 		return nil, s.err
 	}
+	if err := s.inFlight(ctx); err != nil {
+		return nil, err
+	}
+	s.succeeded()
 	return &stripeclient.Refund{ID: "re_" + req.IdempotencyMaster, Status: "succeeded", AmountJPY: req.Amount.Int64(), PaymentIntentID: req.PaymentIntentID}, nil
 }
 
@@ -440,6 +471,7 @@ func TestLogin_FullFlow(t *testing.T) {
 	if len(rr.Result().Cookies()) == 0 {
 		t.Fatalf("session cookie未発行")
 	}
+	assertHardenedCookie(t, rr.Result().Cookies()[0])
 	// 誤った認証
 	rr2 := recordAndCall(deps.Login, newPOST(t, "/admin/login", "email=admin@example.com&password=wrong"))
 	if rr2.Code != 401 {
@@ -546,21 +578,21 @@ func TestAdminHTTP_ErrorTranslation(t *testing.T) {
 		t.Fatalf("capture invalid state status=%d want 409", rr.Code)
 	}
 	// 存在しない決済への返金 → 400
-	r2 := newPOST(t, "/admin/payments/nonexistent/refund", "amount_jpy=100")
+	r2 := newPOST(t, "/admin/payments/nonexistent/refund", "amount_jpy=100&refunded_jpy=0")
 	r2.SetPathValue("payment_id", "nonexistent")
 	if rr := recordAndCall(deps.Refund, r2); rr.Code != 400 {
 		t.Fatalf("not found status=%d want 400", rr.Code)
 	}
 	// PSP停止 → 503
 	stripe.err = stripeclient.ErrPSPUnavailable
-	r3 := newPOST(t, "/admin/payments/"+paymentID+"/refund", "amount_jpy=100")
+	r3 := newPOST(t, "/admin/payments/"+paymentID+"/refund", "amount_jpy=100&refunded_jpy=0")
 	r3.SetPathValue("payment_id", paymentID)
 	if rr := recordAndCall(deps.Refund, r3); rr.Code != 503 {
 		t.Fatalf("psp unavailable status=%d want 503", rr.Code)
 	}
 	// その他のエラー → 500
 	stripe.err = errors.New("unexpected")
-	r4 := newPOST(t, "/admin/payments/"+paymentID+"/refund", "amount_jpy=100")
+	r4 := newPOST(t, "/admin/payments/"+paymentID+"/refund", "amount_jpy=100&refunded_jpy=0")
 	r4.SetPathValue("payment_id", paymentID)
 	if rr := recordAndCall(deps.Refund, r4); rr.Code != 500 {
 		t.Fatalf("internal status=%d want 500", rr.Code)
@@ -595,7 +627,7 @@ func TestRefund_HTTP_ExceedsAmount(t *testing.T) {
 	ctx := context.Background()
 	paymentID, deps, _, _ := setupCapturedPayment(t, ctx, pool)
 
-	form := "amount_jpy=9999&reason=over"
+	form := "amount_jpy=9999&refunded_jpy=0&reason=over"
 	r := newPOST(t, "/admin/payments/"+paymentID+"/refund", form)
 	r.SetPathValue("payment_id", paymentID)
 	// UserIDFromContextで空文字が返ってもOK（監査ログのactorが空になるだけ）
@@ -619,5 +651,260 @@ func TestRateLimiter_Allow(t *testing.T) {
 	// 別keyは影響を受けない
 	if !rl.Allow("other") {
 		t.Fatalf("独立key")
+	}
+}
+
+func assertHardenedCookie(t *testing.T, c *http.Cookie) {
+	t.Helper()
+	if !c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("cookie %s: Secure=%v HttpOnly=%v SameSite=%v", c.Name, c.Secure, c.HttpOnly, c.SameSite)
+	}
+}
+
+func TestLogout_ExpiresSessionCookieWithSecureAttributes(t *testing.T) {
+	pool := requirePG(t)
+	q := sqlc.New(pool)
+	deps := &admin.Deps{
+		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Queries:  q,
+		Sessions: admin.NewPGSessionStore(q, idgen.NewDefault()),
+	}
+	rr := recordAndCall(deps.Logout, newPOST(t, "/admin/logout", ""))
+	if rr.Code != http.StatusSeeOther {
+		t.Fatalf("logout status=%d", rr.Code)
+	}
+	cookies := rr.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != admin.SessionCookieName || cookies[0].MaxAge >= 0 {
+		t.Fatalf("session cookieを失効させていない: %+v", cookies)
+	}
+	assertHardenedCookie(t, cookies[0])
+}
+
+// TestExecuteRefund_RecordsEvenIfClientDisconnectsAfterStripe Stripe返金の成功後に要求が取り消されても、DBへ記録することを検証する
+func TestExecuteRefund_RecordsEvenIfClientDisconnectsAfterStripe(t *testing.T) {
+	pool := requirePG(t)
+	paymentID, deps, _, stripe := setupCapturedPayment(t, context.Background(), pool)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stripe.afterSuccess = cancel
+
+	res, err := deps.ExecuteRefund(ctx, paymentID, money.MustNew(300), "切断", "admin-1")
+	if err != nil {
+		t.Fatalf("refund: %v", err)
+	}
+	if res.RefundedJPY != 300 {
+		t.Fatalf("res=%+v", res)
+	}
+	pay, err := sqlc.New(pool).GetPayment(context.Background(), paymentID)
+	if err != nil {
+		t.Fatalf("GetPayment: %v", err)
+	}
+	if pay.RefundedJpy != 300 || pay.State != sqlc.PaymentStatePartiallyRefunded {
+		t.Fatalf("DBに返金が記録されていない: refunded=%d state=%s", pay.RefundedJpy, pay.State)
+	}
+}
+
+// TestExecuteCapture_RecordsEvenIfClientDisconnectsAfterStripe Stripeキャプチャの成功後に要求が取り消されても、DBへ記録することを検証する
+func TestExecuteCapture_RecordsEvenIfClientDisconnectsAfterStripe(t *testing.T) {
+	pool := requirePG(t)
+	paymentID, deps, _, stripe := setupPaymentInState(t, context.Background(), pool, "authorized")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stripe.afterSuccess = cancel
+
+	if _, err := deps.ExecuteCapture(ctx, paymentID, "admin-1"); err != nil {
+		t.Fatalf("capture: %v", err)
+	}
+	pay, err := sqlc.New(pool).GetPayment(context.Background(), paymentID)
+	if err != nil {
+		t.Fatalf("GetPayment: %v", err)
+	}
+	if pay.State != sqlc.PaymentStateCaptured {
+		t.Fatalf("DBにキャプチャが記録されていない: state=%s", pay.State)
+	}
+}
+
+// TestExecuteRefund_HugeAmountAfterPartialRefund_ExceedsWithoutCallingStripe 累計との和があふれる金額でも超過として弾き、Stripeを呼ばないことを検証する
+func TestExecuteRefund_HugeAmountAfterPartialRefund_ExceedsWithoutCallingStripe(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	paymentID, deps, _, stripe := setupCapturedPayment(t, ctx, pool)
+	if _, err := deps.ExecuteRefund(ctx, paymentID, money.MustNew(400), "一部", "admin-1"); err != nil {
+		t.Fatalf("refund1: %v", err)
+	}
+	_, err := deps.ExecuteRefund(ctx, paymentID, money.MustNew(math.MaxInt64), "巨大", "admin-1")
+	if !errors.Is(err, admin.ErrExceedsAmount) {
+		t.Fatalf("err=%v want ErrExceedsAmount", err)
+	}
+	if len(stripe.seqs) != 1 {
+		t.Fatalf("超過の金額でStripeを呼んだ: seqs=%v", stripe.seqs)
+	}
+}
+
+// TestExecuteRefund_ConcurrentSameAmount_AppliesOnce 同じ金額の返金が重なり、Stripeが同じ返金を返しても、返金累計と監査ログを二重に記録しないことを検証する
+func TestExecuteRefund_ConcurrentSameAmount_AppliesOnce(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	paymentID, deps, _, stripe := setupCapturedPayment(t, ctx, pool)
+	// 1つ目がStripeから戻った直後、DBへ書く前に、別の端末の返金を割り込ませる
+	stripe.afterSuccess = func() {
+		stripe.afterSuccess = nil
+		if _, err := deps.ExecuteRefund(ctx, paymentID, money.MustNew(400), "端末B", "admin-2"); err != nil {
+			t.Errorf("端末Bの返金: %v", err)
+		}
+	}
+	res, err := deps.ExecuteRefund(ctx, paymentID, money.MustNew(400), "端末A", "admin-1")
+	if err != nil {
+		t.Fatalf("端末Aの返金: %v", err)
+	}
+	if res.RefundedJPY != 400 || res.State != "partially_refunded" {
+		t.Fatalf("res=%+v", res)
+	}
+	if strings.Join(intsToStrings(stripe.seqs), ",") != "1,1" {
+		t.Fatalf("2つの返金が同じ連番でStripeを呼んでいない: %v", stripe.seqs)
+	}
+	q := sqlc.New(pool)
+	pay, err := q.GetPayment(ctx, paymentID)
+	if err != nil {
+		t.Fatalf("GetPayment: %v", err)
+	}
+	if pay.RefundedJpy != 400 {
+		t.Fatalf("返金累計が二重に加算された: %d", pay.RefundedJpy)
+	}
+	logs, err := q.ListAuditLogs(ctx, 10)
+	if err != nil {
+		t.Fatalf("audit: %v", err)
+	}
+	n := 0
+	for _, l := range logs {
+		if l.Action == "refund" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("返金の監査ログ=%d want 1", n)
+	}
+}
+
+func intsToStrings(xs []int) []string {
+	out := make([]string, len(xs))
+	for i, x := range xs {
+		out[i] = strconv.Itoa(x)
+	}
+	return out
+}
+
+// TestExecuteRefund_OverRemainingAfterPartialRefund 一部返金の後、残額を超える金額は全額以下でも超過として弾くことを検証する
+func TestExecuteRefund_OverRemainingAfterPartialRefund(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	paymentID, deps, _, _ := setupCapturedPayment(t, ctx, pool)
+	if _, err := deps.ExecuteRefund(ctx, paymentID, money.MustNew(400), "一部", "admin-1"); err != nil {
+		t.Fatalf("refund1: %v", err)
+	}
+	if _, err := deps.ExecuteRefund(ctx, paymentID, money.MustNew(601), "残額超え", "admin-1"); !errors.Is(err, admin.ErrExceedsAmount) {
+		t.Fatalf("err=%v want ErrExceedsAmount", err)
+	}
+	if _, err := deps.ExecuteRefund(ctx, paymentID, money.MustNew(600), "残額ちょうど", "admin-1"); err != nil {
+		t.Fatalf("残額ちょうどの返金: %v", err)
+	}
+}
+
+// TestExecuteRefund_RecordsEvenIfClientDisconnectsDuringStripe Stripeの呼び出し中に要求が取り消されても、返金をStripeへ送り切ってDBへ記録することを検証する
+func TestExecuteRefund_RecordsEvenIfClientDisconnectsDuringStripe(t *testing.T) {
+	pool := requirePG(t)
+	paymentID, deps, _, stripe := setupCapturedPayment(t, context.Background(), pool)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stripe.during = cancel
+
+	if _, err := deps.ExecuteRefund(ctx, paymentID, money.MustNew(300), "切断", "admin-1"); err != nil {
+		t.Fatalf("refund: %v", err)
+	}
+	pay, err := sqlc.New(pool).GetPayment(context.Background(), paymentID)
+	if err != nil {
+		t.Fatalf("GetPayment: %v", err)
+	}
+	if pay.RefundedJpy != 300 {
+		t.Fatalf("DBに返金が記録されていない: refunded=%d", pay.RefundedJpy)
+	}
+}
+
+// TestExecuteCapture_RecordsEvenIfClientDisconnectsDuringStripe Stripeの呼び出し中に要求が取り消されても、キャプチャをDBへ記録することを検証する
+func TestExecuteCapture_RecordsEvenIfClientDisconnectsDuringStripe(t *testing.T) {
+	pool := requirePG(t)
+	paymentID, deps, _, stripe := setupPaymentInState(t, context.Background(), pool, "authorized")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stripe.during = cancel
+
+	if _, err := deps.ExecuteCapture(ctx, paymentID, "admin-1"); err != nil {
+		t.Fatalf("capture: %v", err)
+	}
+	pay, err := sqlc.New(pool).GetPayment(context.Background(), paymentID)
+	if err != nil {
+		t.Fatalf("GetPayment: %v", err)
+	}
+	if pay.State != sqlc.PaymentStateCaptured {
+		t.Fatalf("DBにキャプチャが記録されていない: state=%s", pay.State)
+	}
+}
+
+// TestLogin_IPRateLimit_KeysOnProxyAppendedIP ログインのIP制限が、利用者の書けるX-Forwarded-Forの先頭や接続ごとのポートでなく、プロキシが足した末尾のIPで数えることを検証する
+func TestLogin_IPRateLimit_KeysOnProxyAppendedIP(t *testing.T) {
+	pool := requirePG(t)
+	q := sqlc.New(pool)
+	deps := &admin.Deps{
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Queries: q, Sessions: admin.NewPGSessionStore(q, idgen.NewDefault()),
+		IDs:          idgen.NewDefault(),
+		LoginLimiter: admin.NewRateLimiter(time.Minute, 100),
+		IPLimiter:    admin.NewRateLimiter(time.Minute, 3),
+		SessionTTL:   time.Hour,
+	}
+	login := func(i int, proxyIP string) int {
+		r := newPOST(t, "/admin/login", fmt.Sprintf("email=ip%d@example.com&password=x", i))
+		r.RemoteAddr = fmt.Sprintf("10.0.0.5:%d", 40000+i)
+		r.Header.Set("X-Forwarded-For", fmt.Sprintf("203.0.113.%d, %s", i, proxyIP))
+		return recordAndCall(deps.Login, r).Code
+	}
+	for i := range 3 {
+		if code := login(i, "198.51.100.7"); code == http.StatusTooManyRequests {
+			t.Fatalf("%d回目で429になった", i+1)
+		}
+	}
+	if code := login(3, "198.51.100.7"); code != http.StatusTooManyRequests {
+		t.Fatalf("同じ送信元の4回目が429でない: %d", code)
+	}
+	if code := login(4, "198.51.100.8"); code == http.StatusTooManyRequests {
+		t.Fatalf("別の送信元まで429になった")
+	}
+}
+
+// 画面を開いた後に返金累計が変わっていたら、Stripeへ送らずに409で画面を開き直すよう求める
+func TestRefund_rejects_when_refunded_total_changed_since_page_load(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	paymentID, deps, _, stripe := setupCapturedPayment(t, ctx, pool)
+	for _, tc := range []struct {
+		body string
+		want int
+	}{
+		{"amount_jpy=100&refunded_jpy=1", http.StatusConflict},
+		{"amount_jpy=100", http.StatusBadRequest},
+		{"amount_jpy=100&refunded_jpy=x", http.StatusBadRequest},
+	} {
+		r := newPOST(t, "/admin/payments/"+paymentID+"/refund", tc.body)
+		r.SetPathValue("payment_id", paymentID)
+		rr := recordAndCall(deps.Refund, r)
+		if rr.Code != tc.want {
+			t.Errorf("%s: status=%d want %d", tc.body, rr.Code, tc.want)
+		}
+		if !strings.Contains(rr.Body.String(), "画面を開き直して") {
+			t.Errorf("body=%s", rr.Body.String())
+		}
+	}
+	if len(stripe.seqs) != 0 {
+		t.Fatalf("Stripeへ送った: %v", stripe.seqs)
 	}
 }
