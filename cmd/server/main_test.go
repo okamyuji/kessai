@@ -133,7 +133,11 @@ func TestRunMigrations_ReturnsErrorWhenNoCandidateExists(t *testing.T) {
 }
 
 func TestNewPublicHandler_limits_pay_route_per_client_ip(t *testing.T) {
-	if w, n := newPSPLimiter().Limits(); w != time.Minute || n != 30 {
+	lim, ok := withPSPLimiter(httpx.CheckoutDeps{}).PSPLimiter.(*admin.RateLimiter)
+	if !ok {
+		t.Fatal("PSPLimiterが未設定")
+	}
+	if w, n := lim.Limits(); w != time.Minute || n != 30 {
 		t.Fatalf("上限は1分30回: %v %d", w, n)
 	}
 	// 接続できないDBでも制限の判定はDBより前なので、31回目だけが429になる
@@ -151,5 +155,14 @@ func TestNewPublicHandler_limits_pay_route_per_client_ip(t *testing.T) {
 		if limited := rec.Code == http.StatusTooManyRequests; limited != (i == 31) {
 			t.Fatalf("%d回目: status=%d", i, rec.Code)
 		}
+	}
+}
+
+func TestLoginLimiters_use_account_and_ip_limits(t *testing.T) {
+	if w, n := newLoginLimiter().Limits(); w != 15*time.Minute || n != 5 {
+		t.Errorf("アカウント単位は15分5回: %v %d", w, n)
+	}
+	if w, n := newLoginIPLimiter().Limits(); w != 15*time.Minute || n != 20 {
+		t.Errorf("IP単位は15分20回: %v %d", w, n)
 	}
 }

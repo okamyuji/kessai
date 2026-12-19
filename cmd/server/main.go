@@ -90,8 +90,8 @@ func main() {
 	adminDeps := &admin.Deps{
 		Logger: lg, Queries: q, Sessions: admin.NewPGSessionStore(q, idgen.NewDefault()),
 		IDs: idgen.NewDefault(), Stripe: sc, UseCase: uc, Store: store,
-		LoginLimiter: admin.NewRateLimiter(15*time.Minute, 5),
-		IPLimiter:    admin.NewRateLimiter(15*time.Minute, 20),
+		LoginLimiter: newLoginLimiter(),
+		IPLimiter:    newLoginIPLimiter(),
 		Breaker:      br,
 		SessionTTL:   12 * time.Hour,
 	}
@@ -210,12 +210,20 @@ func newAdminMux(d *admin.Deps, events http.HandlerFunc) *http.ServeMux {
 
 // newPublicHandler Stripeを呼ぶ公開ルートに送信元IPごとの回数制限を付けて、公開側のルーターを組み立てます
 func newPublicHandler(deps httpx.CheckoutDeps, csrfKey []byte) http.Handler {
-	deps.PSPLimiter = newPSPLimiter()
-	return httpx.NewMux(deps, csrfKey, "web/static")
+	return httpx.NewMux(withPSPLimiter(deps), csrfKey, "web/static")
 }
 
-// newPSPLimiter 公開ルートの上限は基本設計書のとおり送信元IPごとに1分30回
-func newPSPLimiter() *admin.RateLimiter { return admin.NewRateLimiter(time.Minute, 30) }
+// withPSPLimiter 公開ルートの上限は基本設計書のとおり送信元IPごとに1分30回
+func withPSPLimiter(d httpx.CheckoutDeps) httpx.CheckoutDeps {
+	d.PSPLimiter = admin.NewRateLimiter(time.Minute, 30)
+	return d
+}
+
+// newLoginLimiter ログインのアカウント単位の上限は基本設計書のとおり15分5回
+func newLoginLimiter() *admin.RateLimiter { return admin.NewRateLimiter(15*time.Minute, 5) }
+
+// newLoginIPLimiter ログインのIP単位の上限は基本設計書のとおり15分20回
+func newLoginIPLimiter() *admin.RateLimiter { return admin.NewRateLimiter(15*time.Minute, 20) }
 
 func newStripeClient(cfg config.Config, br *breaker.Breaker) stripeclient.Client {
 	if cfg.StripeMockURL == "" {

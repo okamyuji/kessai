@@ -3,8 +3,10 @@ package stripeclient_test
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,36 @@ import (
 	"github.com/okamyuji/kessai/internal/platform/breaker"
 	"github.com/okamyuji/kessai/internal/platform/money"
 )
+
+// stripe-goの既定ロガーは402以外のエラー応答をstderrに書き、client_secret以外は伏せない
+func TestPSPErrors_are_not_logged_by_the_sdk(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"bad",` +
+			`"payment_method":{"id":"pm_1","billing_details":{"email":"buyer@example.com"}}}}`))
+	}))
+	t.Cleanup(srv.Close)
+	backends := &stripe.Backends{
+		API: stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{URL: stripe.String(srv.URL), MaxNetworkRetries: stripe.Int64(0)}),
+	}
+	br := breaker.New(breaker.Config{FailureWindow: 10, FailureThreshold: 10, OpenDuration: time.Hour, HalfOpenMaxProbes: 1})
+	c := stripeclient.NewWithBackend("not-a-real-key", backends, br)
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := os.Stderr
+	os.Stderr = w
+	_, callErr := c.RetrievePaymentIntent(context.Background(), "pi_1")
+	os.Stderr = orig
+	_ = w.Close()
+	logged, _ := io.ReadAll(r)
+	if callErr == nil || strings.Contains(string(logged), "buyer@example.com") {
+		t.Fatalf("err=%v stderr=%s", callErr, logged)
+	}
+}
 
 // Stripeのエラー応答はPaymentIntentやPaymentMethodを丸ごと含むことがあり、stripe.ErrorのError()はそれをJSONで書き出す
 func TestPSPErrors_do_not_carry_client_secrets(t *testing.T) {

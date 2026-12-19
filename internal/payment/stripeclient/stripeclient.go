@@ -76,6 +76,10 @@ type realClient struct {
 	br  *breaker.Breaker
 }
 
+// stripe-goの既定ロガーは402以外のエラー応答をstderrに書き、client_secret以外の購入者の情報を伏せない。
+// 同じエラーはwithoutIntentsで伏せた形でアプリのログに残るので、SDK自身のログは止める。
+func init() { stripe.DefaultLeveledLogger = &stripe.LeveledLogger{Level: stripe.LevelNull} }
+
 // New APIキーとBreakerからClientを構築します
 func New(secretKey string, br *breaker.Breaker) Client {
 	return &realClient{api: stripe.NewClient(secretKey), br: br}
