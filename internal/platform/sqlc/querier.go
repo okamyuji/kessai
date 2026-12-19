@@ -25,6 +25,8 @@ type Querier interface {
 	GetPayment(ctx context.Context, id string) (Payment, error)
 	GetPaymentForUpdate(ctx context.Context, id string) (Payment, error)
 	GetProduct(ctx context.Context, id string) (Product, error)
+	// 返金累計と返金の件数を1つの文で読み、同じスナップショットに揃える
+	GetRefundState(ctx context.Context, id string) (GetRefundStateRow, error)
 	InsertAuditLog(ctx context.Context, arg InsertAuditLogParams) error
 	// transfer_id + side の複合UNIQUE制約により、Outboxリトライ再実行では二重記帳を防ぐ
 	InsertLedgerEntry(ctx context.Context, arg InsertLedgerEntryParams) (int64, error)

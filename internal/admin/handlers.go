@@ -244,15 +244,11 @@ func (d *Deps) Refund(w http.ResponseWriter, r *http.Request) {
 		problem.Validation("画面が古い可能性があります。画面を開き直してから操作し直してください").Write(w, d.Logger)
 		return
 	}
-	// 応答を受け取れずに送り直した返金が、次の連番で二重に確定しないよう、画面を開いた時点の累計と比べる
-	if err := d.checkRefundedUnchanged(r.Context(), paymentID, shown); err != nil {
-		d.translateRefundError(w, err)
-		return
-	}
 	amt, _ := money.New(amount64)
 	reason := r.PostForm.Get("reason")
 	adminID := UserIDFromContext(r.Context())
-	res, err := d.ExecuteRefund(r.Context(), paymentID, amt, reason, adminID)
+	// 応答を受け取れずに送り直した返金が、次の連番で二重に確定しないよう、画面を開いた時点の累計と比べる
+	res, err := d.executeRefund(r.Context(), paymentID, &shown, amt, reason, adminID)
 	if err != nil {
 		d.translateRefundError(w, err)
 		return
@@ -383,20 +379,6 @@ var ErrExceedsAmount = errors.New("admin: refund超過")
 // ErrRefundedChanged 画面を開いた後に返金累計が変わった
 var ErrRefundedChanged = errors.New("admin: 画面表示後に返金累計が変わった")
 
-func (d *Deps) checkRefundedUnchanged(ctx context.Context, paymentID string, shown int64) error {
-	pay, err := d.Queries.GetPayment(ctx, paymentID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrPaymentNotFound
-	}
-	if err != nil {
-		return err
-	}
-	if pay.RefundedJpy != shown {
-		return ErrRefundedChanged
-	}
-	return nil
-}
-
 // ErrPaymentNotFound 決済見つからず
 var ErrPaymentNotFound = errors.New("admin: payment not found")
 
@@ -404,6 +386,11 @@ var ErrPaymentNotFound = errors.New("admin: payment not found")
 // 手順: (1) 取引取得と超過検証、(2) StripeへRefund、(3) 遷移テーブル駆動でstate更新+履歴+
 // refunded_jpy加算+ledger記帳、を同一トランザクションで反映。
 func (d *Deps) ExecuteRefund(ctx context.Context, paymentID string, amount money.JPY, reason, adminID string) (*RefundResult, error) {
+	return d.executeRefund(ctx, paymentID, nil, amount, reason, adminID)
+}
+
+// executeRefund shownがnilでなければ、返金累計がshownと異なるときにErrRefundedChangedを返します。
+func (d *Deps) executeRefund(ctx context.Context, paymentID string, shown *int64, amount money.JPY, reason, adminID string) (*RefundResult, error) {
 	pay, err := d.Queries.GetPayment(ctx, paymentID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -411,16 +398,23 @@ func (d *Deps) ExecuteRefund(ctx context.Context, paymentID string, amount money
 		}
 		return nil, err
 	}
-	if amount.Int64() > pay.AmountJpy-pay.RefundedJpy {
-		return nil, ErrExceedsAmount
-	}
 	if pay.StripePaymentIntentID == nil {
 		return nil, errors.New("admin: PaymentIntent未設定")
 	}
-	refundSeq, err := d.nextRefundSeq(ctx, paymentID)
+	// 累計と連番は1つの文で読む。別々に読むと、その合間に先行の返金が確定したとき、
+	// 照合を通った後で次の連番になり、Stripeで別の返金になる。
+	// 連番は台帳の返金行数から導くので、Stripe成功後にDB反映が失敗しても再実行は同じ派生キーで送る。
+	st, err := d.Queries.GetRefundState(ctx, paymentID)
 	if err != nil {
 		return nil, err
 	}
+	if shown != nil && st.RefundedJpy != *shown {
+		return nil, ErrRefundedChanged
+	}
+	if amount.Int64() > pay.AmountJpy-st.RefundedJpy {
+		return nil, ErrExceedsAmount
+	}
+	refundSeq := int(st.RefundCount) + 1
 	// Stripeへ送った後にブラウザが切れても、Stripeの応答を受けてDBへ記録し終えるまで続ける。
 	// 待ち時間の上限はstripe-goに任せる（1回80秒のHTTPタイムアウトで、通信の失敗や5xxなどを既定で2回まで再試行する）
 	ctx = context.WithoutCancel(ctx)
@@ -494,23 +488,6 @@ func (d *Deps) applyRefundTx(ctx context.Context, paymentID, adminID, reason str
 		PaymentID: paymentID, State: string(next),
 		RefundedJPY: upd.RefundedJpy, StripeRef: stripeRefundID,
 	}, nil
-}
-
-// nextRefundSeq 返金連番を台帳の返金行数から決定的に導出する。Stripe成功後にDB反映が失敗しても、
-// 再実行時は台帳が未記帳のまま同じ連番を導出し、同一派生キーの再送になるため二重返金しない。
-// 並行して同一決済へ返金した場合は同一派生キー・異なる金額となりStripe側がidempotency_errorで拒否する。
-func (d *Deps) nextRefundSeq(ctx context.Context, paymentID string) (int, error) {
-	entries, err := d.Queries.ListLedgerByPayment(ctx, paymentID)
-	if err != nil {
-		return 0, err
-	}
-	seq := 1
-	for _, e := range entries {
-		if e.Account == sqlc.LedgerAccountRefunds && e.Side == sqlc.LedgerSideDebit {
-			seq++
-		}
-	}
-	return seq, nil
 }
 
 // writeTransfer 借方と貸方を書きます。戻り値は、同じtransfer_idがまだ無く借方を書けたときにtrueです。

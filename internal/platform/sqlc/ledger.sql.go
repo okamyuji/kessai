@@ -9,6 +9,27 @@ import (
 	"context"
 )
 
+const getRefundState = `-- name: GetRefundState :one
+SELECT p.refunded_jpy,
+       (SELECT count(*) FROM ledger_entries l
+        WHERE l.payment_id = p.id AND l.account = 'refunds' AND l.side = 'debit')::int AS refund_count
+FROM payments p
+WHERE p.id = $1
+`
+
+type GetRefundStateRow struct {
+	RefundedJpy int64
+	RefundCount int32
+}
+
+// 返金累計と返金の件数を1つの文で読み、同じスナップショットに揃える
+func (q *Queries) GetRefundState(ctx context.Context, id string) (GetRefundStateRow, error) {
+	row := q.db.QueryRow(ctx, getRefundState, id)
+	var i GetRefundStateRow
+	err := row.Scan(&i.RefundedJpy, &i.RefundCount)
+	return i, err
+}
+
 const insertLedgerEntry = `-- name: InsertLedgerEntry :execrows
 INSERT INTO ledger_entries (id, transfer_id, account, side, amount_jpy, payment_id)
 VALUES ($1, $2, $3, $4, $5, $6)

@@ -16,3 +16,11 @@ SELECT id, transfer_id, account, side, amount_jpy, payment_id, created_at
 FROM ledger_entries
 WHERE payment_id = $1
 ORDER BY created_at ASC;
+
+-- name: GetRefundState :one
+-- 返金累計と返金の件数を1つの文で読み、同じスナップショットに揃える
+SELECT p.refunded_jpy,
+       (SELECT count(*) FROM ledger_entries l
+        WHERE l.payment_id = p.id AND l.account = 'refunds' AND l.side = 'debit')::int AS refund_count
+FROM payments p
+WHERE p.id = $1;
