@@ -93,6 +93,12 @@ variable "admin_email" {
   type        = string
 }
 
+variable "admin_initial_password" {
+  description = "初期adminのパスワード。admin_emailの管理者がDBにいないときに、その管理者を作るのに使う"
+  type        = string
+  sensitive   = true
+}
+
 variable "session_signing_key" {
   description = "セッション署名キー（32バイト以上）"
   type        = string

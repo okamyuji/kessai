@@ -1,7 +1,9 @@
 # アプリのコンテナイメージ配置先
 resource "aws_ecr_repository" "app" {
-  name                 = "${var.app_name}"
+  name                 = var.app_name
   image_tag_mutability = "MUTABLE"
+  # 学習用なので、pushしたイメージが残っていても terraform destroy で消す
+  force_delete = true
 
   image_scanning_configuration {
     scan_on_push = true

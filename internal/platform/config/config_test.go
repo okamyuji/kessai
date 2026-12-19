@@ -43,6 +43,9 @@ func TestLoad_HappyPath(t *testing.T) {
 	if cfg.AuthExpiryDays != 21 {
 		t.Fatalf("既定AuthExpiryDays=21: got %d", cfg.AuthExpiryDays)
 	}
+	if cfg.TrustedProxyHops != 1 {
+		t.Fatalf("既定TrustedProxyHops=1: got %d", cfg.TrustedProxyHops)
+	}
 	if cfg.StripeMockURL != "http://127.0.0.1:12111" {
 		t.Fatalf("STRIPE_MOCK_URLを保持する: got %q", cfg.StripeMockURL)
 	}
@@ -112,12 +115,50 @@ func TestLoad_SessionKeyLengthBoundary(t *testing.T) {
 	}
 }
 
+// 期限の設定は1以上だけを受け付け、0と負の数は不正値にする
 func TestLoad_NonPositiveInt(t *testing.T) {
-	setEnv(t, fullEnv)
-	t.Setenv("CHECKOUT_EXPIRY_MINUTES", "0")
-	_, err := config.Load()
-	if err == nil || !strings.Contains(err.Error(), "CHECKOUT_EXPIRY_MINUTES") {
-		t.Fatalf("CHECKOUT_EXPIRY_MINUTES非正数を検出すべき: err=%v", err)
+	for _, key := range []string{"CHECKOUT_EXPIRY_MINUTES", "AUTH_EXPIRY_DAYS"} {
+		for _, tc := range []struct {
+			raw     string
+			invalid bool
+		}{{"0", true}, {"-1", true}, {"1", false}} {
+			t.Run(key+"="+tc.raw, func(t *testing.T) {
+				setEnv(t, fullEnv)
+				t.Setenv(key, tc.raw)
+				_, err := config.Load()
+				if got := err != nil && strings.Contains(err.Error(), key); got != tc.invalid {
+					t.Fatalf("不正値の判定=%v want %v err=%v", got, tc.invalid, err)
+				}
+			})
+		}
+	}
+}
+
+// 中継の段数は0（中継なし）を受け付け、負の数は不正値にする
+func TestLoad_TrustedProxyHops(t *testing.T) {
+	for _, tc := range []struct {
+		raw     string
+		want    int
+		invalid bool
+	}{
+		{"2", 2, false},
+		{"0", 0, false},
+		{"-1", 0, true},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			setEnv(t, fullEnv)
+			t.Setenv("TRUSTED_PROXY_HOPS", tc.raw)
+			cfg, err := config.Load()
+			if tc.invalid {
+				if err == nil || !strings.Contains(err.Error(), "TRUSTED_PROXY_HOPS") {
+					t.Fatalf("不正値を検出すべき: err=%v", err)
+				}
+				return
+			}
+			if err != nil || cfg.TrustedProxyHops != tc.want {
+				t.Fatalf("hops=%d err=%v want %d", cfg.TrustedProxyHops, err, tc.want)
+			}
+		})
 	}
 }
 

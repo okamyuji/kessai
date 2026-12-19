@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,7 @@ import (
 	"github.com/okamyuji/kessai/internal/platform/money"
 	"github.com/okamyuji/kessai/internal/platform/sqlc"
 	"github.com/okamyuji/kessai/internal/testsupport/pgcontainer"
+	"github.com/okamyuji/kessai/web/templates"
 )
 
 func TestNewStripeClientUsesConfiguredMockURL(t *testing.T) {
@@ -164,5 +166,17 @@ func TestLoginLimiters_use_account_and_ip_limits(t *testing.T) {
 	}
 	if w, n := newLoginIPLimiter().Limits(); w != 15*time.Minute || n != 20 {
 		t.Errorf("IP単位は15分20回: %v %d", w, n)
+	}
+}
+
+// 設定の段数が、ログインと公開ルートの両方の回数制限へ渡ることを確かめる
+func TestNewDeps_PassTrustedProxyHops(t *testing.T) {
+	cfg := config.Config{TrustedProxyHops: 2, StripePublishableKey: "pk_test_x"}
+	c := core{lg: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if got := newAdminDeps(cfg, c).ProxyHops; got != 2 {
+		t.Fatalf("admin.Deps.ProxyHops=%d want 2", got)
+	}
+	if got := newCheckoutDeps(cfg, c, templates.TokushoSnapshot{}, nil, nil).ProxyHops; got != 2 {
+		t.Fatalf("httpx.CheckoutDeps.ProxyHops=%d want 2", got)
 	}
 }

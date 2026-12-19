@@ -13,5 +13,6 @@ resource "aws_secretsmanager_secret_version" "app" {
     STRIPE_WEBHOOK_SECRET = var.stripe_webhook_secret
     SESSION_SIGNING_KEY   = var.session_signing_key
     ADMIN_EMAIL           = var.admin_email
+    ADMIN_INITIAL_PASSWORD = var.admin_initial_password
   })
 }
