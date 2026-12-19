@@ -13,6 +13,7 @@ reviews:
         - 管理画面のキャプチャと返金は、Stripeを同期で呼ぶ（ADR-0018）。ブレーカーがOpenなら503を返す。
         - 返金は管理画面からだけ行い、Stripeダッシュボードからの返金は対象外とする。charge.refundedは購読せず、決済詳細にChargeのイベントを紐づけない（docs/03-basic-design.md 2.1.1）。
         - セッションとCSRFのCookieは常にSecure、HttpOnly、SameSite=Laxを付ける。ブラウザは http://127.0.0.1 と http://localhost を安全なコンテキストとして扱うので、ローカル環境の開発もhttpのまま動く。Secureを外す設定は設けない。
+        - 起動時にADMIN_EMAILの管理者がDBにおらずADMIN_INITIAL_PASSWORDも空なら、起動を止める。ほかの管理者がいても止める。判定はADMIN_EMAILの行の有無だけで行う。
         受け入れたリスクとして扱い、指摘しないこと（店舗1つと管理者数名の規模を前提にする）。
         - 返金理由の長さに上限を設けない。送れるのはログイン済みの管理者だけで、Goのフォームの上限（10MiB）で止まる。
         - 決済詳細の照会（webhook_eventsのpayloadのJSON式、audit_logsのsubject）に索引を作らない。件数が店舗1つの規模にとどまるため。
