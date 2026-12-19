@@ -98,7 +98,7 @@ test.describe("admin console", () => {
 
   test("イベントログはWebhookの受信と処理をSSEで再読み込みなしに反映する", async () => {
     test.skip(!webhookSecret, "KESSAI_WEBHOOK_SECRET が未設定");
-    await page.goto("/admin/events");
+    await openEventLog(page);
     await expect(page.getByRole("heading", { name: "イベントログ" })).toBeVisible();
 
     // 1件目でパネルが差し替わった後も、2件目の通知で再び読み直せることまで確かめる
@@ -112,7 +112,7 @@ test.describe("admin console", () => {
 
   test("再読み込みの最中に届いた通知も取りこぼさない", async () => {
     test.skip(!webhookSecret, "KESSAI_WEBHOOK_SECRET が未設定");
-    await page.goto("/admin/events");
+    await openEventLog(page);
     // 最初の再読み込みの応答（受信直後の内容）を3秒遅らせ、その間にOutboxの処理の通知を届かせる
     let delayed = false;
     await page.route("**/admin/events", async (route) => {
@@ -159,6 +159,13 @@ test.describe("admin console", () => {
     await expect(page.getByText(capturedID)).toHaveCount(0);
   });
 });
+
+// SSEのハブは接続済みの購読者にだけ通知するので、ストリームの応答（購読の登録後に返る）を待ってからWebhookを送る
+async function openEventLog(page: Page) {
+  const stream = page.waitForResponse((r) => r.url().endsWith("/admin/events/stream"));
+  await page.goto("/admin/events");
+  await stream;
+}
 
 async function sendWebhook(page: Page): Promise<string> {
   const eventID = `evt_e2e_${randomUUID().replaceAll("-", "")}`;
