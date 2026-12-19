@@ -12,12 +12,19 @@ reviews:
         決定済みの設計として扱い、再提案しないこと。
         - 管理画面のキャプチャと返金は、Stripeを同期で呼ぶ（ADR-0018）。ブレーカーがOpenなら503を返す。
         - セッションとCSRFのCookieは常にSecure、HttpOnly、SameSite=Laxを付ける。ブラウザは http://127.0.0.1 と http://localhost を安全なコンテキストとして扱うので、ローカル環境の開発もhttpのまま動く。Secureを外す設定は設けない。
+        受け入れたリスクとして扱い、指摘しないこと（店舗1つと管理者数名の規模を前提にする）。
+        - 返金理由の長さに上限を設けない。送れるのはログイン済みの管理者だけで、Goのフォームの上限（10MiB）で止まる。
+        - 決済詳細の照会（webhook_eventsのpayloadのJSON式、audit_logsのsubject）に索引を作らない。件数が店舗1つの規模にとどまるため。
+        - RateLimiterは送信元ごとの記録をメモリから消さない。メモリが目立って増えるには数十万の異なる送信元が要るため。
     - path: "internal/httpx/**"
       instructions: |
         決定済みの設計として扱い、再提案しないこと。
         - 決済確認ページ（/pay/{payment_id}）は表示のたびに、PaymentIntent IDでStripeからclient_secretを取り直す。Stripeがclient_secretの保存を禁じているため、response_snapshotには入れない。
         - CSRFのCookieは常にSecureを付ける。
+        - Stripeを呼ぶ公開ルート（POST /checkout、GET /pay/{payment_id}）は、送信元IPごとに1分30回に制限する。送信元IPはALBがX-Forwarded-Forの末尾に足した値を使う。
     - path: "internal/payment/**"
       instructions: |
         決定済みの設計として扱い、再提案しないこと。
         - idempotency_keys.response_snapshot には決済IDと状態だけを入れ、client_secretは入れない。
+        - webhook_events.payload は data.object.client_secret を外して保存する。
+        - ブレーカーは、Stripeの4xx（429を除く）を成功、429と5xxと通信の失敗を失敗に数え、呼び出し側の取り消しは数えない。

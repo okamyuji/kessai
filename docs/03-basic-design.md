@@ -68,7 +68,7 @@ Stripeサンドボックス（Webhook はStripe CLIでローカル転送）
 | open | - | half_open | - | - |
 | half_open | - | - | closed | open |
 
-閾値は設定値とします（既定: 直近10回中5回失敗でopen、open保持30秒、half_openの試行1回）。ブレーカー状態は管理画面の全画面のヘッダに表示し、イベントログ画面ではSSEの更新に合わせて表示し直します（FR-C3）。
+閾値は設定値とします（既定: 直近10回中5回失敗でopen、open保持30秒、half_openの試行1回）。失敗に数えるのは、Stripeの429と5xx、タイムアウトなどの通信の失敗です。4xx（429を除く）はStripeが正常に応答した要求の誤りなので成功に数え、呼び出し側の取り消しは数えません。ブレーカー状態は管理画面の全画面のヘッダに表示し、イベントログ画面ではSSEの更新に合わせて表示し直します（FR-C3）。
 
 ## 3. データモデル
 
@@ -141,17 +141,18 @@ JSON APIのエラーは`application/problem+json`で返します。type URIカ�
 | /problems/refund-exceeds-amount | 422 | 返金累計が取引金額を超過 | false |
 | /problems/psp-unavailable | 503 | Circuit Breakerがopen、またはhalf_openで試行中 | true |
 | /problems/validation | 400 | 入力検証エラー | false |
-| /problems/rate-limited | 429 | ログイン試行のレート制限超過 | true |
+| /problems/rate-limited | 429 | ログイン試行、またはStripeを呼ぶ公開ルートのレート制限超過 | true |
 | /problems/unauthorized | 401 | 未認証 | false |
 | /problems/internal | 500 | 分類できない内部エラー（Breakerがclosedのまま失敗したStripe呼び出しを含む） | true |
 
-`detail`には内部情報（SQL、スタックトレース、Stripeの生エラー）を含めません。htmxへ返す画面断片のエラーは部分テンプレートで表現し、この形式の対象外です。
+`detail`には内部情報（SQL、スタックトレース、Stripeの生エラー）を含めません。管理画面の返金とキャプチャは、htmxからの要求にもこの形式で返し、画面のスクリプトが`detail`を表示します。
 
 ## 6. セキュリティ設計（FR-D1・D3・D4、NFR-5）
 
-- 決済ページはCSP（`script-src`をStripeドメインと自ドメインに限定）とSubresource Integrityを設定します。
+- 決済ページはCSP（`script-src`をStripeドメインと自ドメインに限定）を設定します。Stripe.jsは同じURLのまま修正が配信されるので、`integrity`は付けません。htmxは自ドメインから配信します。
 - 全POSTフォームにCSRFトークンを埋め込みます。セッションCookieはHttpOnly・Secure・SameSite=Laxです。
-- ログイン試行はアカウント単位・IP単位でレート制限します。既定値はアカウント単位で15分間に5回失敗、IP単位で15分間に20回失敗までとし、超過は429を返します。
+- ログイン試行はアカウント単位・IP単位でレート制限します。既定値はアカウント単位で15分間に5回、IP単位で15分間に20回までとし、成功した試行も数えます。超過は429を返します。
+- Stripeを呼ぶ公開ルート（`POST /checkout`と`GET /pay/{payment_id}`）は、送信元IPごとに1分間に30回までとし、超過は429を返します。未認証の連打でStripeのレート制限に当たり、ほかの購入者や管理画面の操作まで止まるのを防ぐためです。送信元IPは、ALBが`X-Forwarded-For`の末尾に足した値を使います。
 - ログにはカード情報が存在し得ない構成ですが、Stripeのレスポンスを生ログ出力しない方針を静的解析（ログ関数のラッパー経由強制）で担保します。
 - シークレットは起動時検証し、欠落キー名のみをエラー表示します（FR-D4）。
 
