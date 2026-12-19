@@ -174,7 +174,7 @@ JSON APIのエラーは`application/problem+json`で返します。type URIカ�
 
 ## 8. 運用（ADR-0015）
 
-- 起動は`docker compose up`と`stripe listen --forward-to localhost:8080/webhooks/stripe`の2コマンドです。
+- 起動は`make up`でPostgreSQLとstripe-mockを立ち上げてから`go run ./cmd/server`を実行します。Stripeのテストモードで確かめるときは、`stripe listen --events payment_intent.amount_capturable_updated,payment_intent.succeeded,payment_intent.payment_failed,payment_intent.canceled --forward-to <HTTP_ADDR>/webhooks/stripe`でWebhookを転送します。
 - 本番化する場合の差分はTLS終端、マネージドPostgreSQLとバックアップ、シークレットマネージャ、Webhookエンドポイントの公開URL化、レート制限の外部化です。本書の範囲では設計しません。
 
 ## 9. 第3段階拡張の実装パス（要件化前の設計メモ）

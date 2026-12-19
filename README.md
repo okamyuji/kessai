@@ -117,7 +117,11 @@ stripe-mockで確認できるのは、サーバ側でPaymentIntentを作成し�
 
 ### Stripeテストキーでカード入力とWebhookを確認する
 
-カード入力、3DS認証、決済確定まで確認する場合は、Stripe Dashboardのテストモードで公開可能キーとシークレットキーを取得し、`.env`の`STRIPE_*`を置き換えて`STRIPE_MOCK_URL`を削除してください。Webhookをローカル受信する場合はStripe CLIの`stripe listen --forward-to http://127.0.0.1:8081/webhooks/stripe`が表示する署名シークレットを`STRIPE_WEBHOOK_SECRET`へ設定します。
+カード入力、3DS認証、決済確定まで確認する場合は、Stripe Dashboardのテストモードで公開可能キーとシークレットキーを取得し、`.env`の`STRIPE_*`を置き換えて`STRIPE_MOCK_URL`を削除してください。Webhookをローカル受信する場合はStripe CLIで次を実行し、表示される署名シークレットを`STRIPE_WEBHOOK_SECRET`へ設定します。Stripe CLIは転送するイベントの指定（`--events`）を求めるので、kessaiが扱う4種類を渡します。
+
+```bash
+stripe listen --events payment_intent.amount_capturable_updated,payment_intent.succeeded,payment_intent.payment_failed,payment_intent.canceled --forward-to http://127.0.0.1:8081/webhooks/stripe
+```
 
 ### 全テスト実行
 
