@@ -174,6 +174,24 @@ func TestOutboxHandler_PaymentIntentSucceeded_TransitionAndLedger(t *testing.T) 
 	}
 }
 
+func TestHandle_marks_webhook_event_processed_on_success(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	q := sqlc.New(pool)
+	store := payment.NewPGStore(pool, q)
+	uc := payment.NewUseCase(store, &stubStripe{}, idgen.NewDefault(), "manual", time.Hour)
+	_, _, pi := seedProductPayment(t, ctx, pool, 1000)
+	whID, stripeEventID := insertWebhook(t, ctx, q, pi)
+	enqueueOutbox(t, ctx, q, whID, stripeEventID)
+
+	handler := outboxhandler.New(q, uc, store, idgen.NewDefault(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	relay := outbox.New(pool, q, handler.Handle, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if n, err := relay.RunOnce(ctx); err != nil || n != 1 {
+		t.Fatalf("RunOnce n=%d err=%v", n, err)
+	}
+	assertWebhookProcessed(t, ctx, pool, whID)
+}
+
 // -- ヘルパ ----------------------------------------------------------------
 
 func seedProductPayment(t *testing.T, ctx context.Context, pool *pgxpool.Pool, amountJPY int64) (string, string, string) {
@@ -247,5 +265,19 @@ func assertCapturedWithLedger(t *testing.T, ctx context.Context, q *sqlc.Queries
 	}
 	if debitAcct != ledger.AccountPSPReceivable || creditAcct != ledger.AccountSales {
 		t.Fatalf("勘定不一致 debit=%s credit=%s", debitAcct, creditAcct)
+	}
+}
+
+func assertWebhookProcessed(t *testing.T, ctx context.Context, pool *pgxpool.Pool, whID string) {
+	t.Helper()
+	var status string
+	var processedAtSet bool
+	if err := pool.QueryRow(ctx,
+		`SELECT status::text, processed_at IS NOT NULL FROM webhook_events WHERE id = $1`, whID,
+	).Scan(&status, &processedAtSet); err != nil {
+		t.Fatalf("webhook status: %v", err)
+	}
+	if status != "processed" || !processedAtSet {
+		t.Fatalf("webhook status=%s processed_at set=%v want processed/true", status, processedAtSet)
 	}
 }

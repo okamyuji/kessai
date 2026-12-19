@@ -18,6 +18,7 @@ import (
 	"github.com/okamyuji/kessai/internal/admin"
 	"github.com/okamyuji/kessai/internal/payment"
 	"github.com/okamyuji/kessai/internal/payment/stripeclient"
+	"github.com/okamyuji/kessai/internal/platform/breaker"
 	"github.com/okamyuji/kessai/internal/platform/idgen"
 	"github.com/okamyuji/kessai/internal/platform/money"
 	"github.com/okamyuji/kessai/internal/platform/sqlc"
@@ -134,6 +135,7 @@ func setupPaymentInState(t *testing.T, ctx context.Context, pool *pgxpool.Pool, 
 		LoginLimiter: admin.NewRateLimiter(time.Minute, 5),
 		IPLimiter:    admin.NewRateLimiter(time.Minute, 20),
 		SessionTTL:   time.Hour,
+		Breaker:      fixedBreaker{state: breaker.StateClosed},
 	}
 	return paymentID, deps, uc, stripe
 }

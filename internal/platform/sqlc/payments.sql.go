@@ -7,6 +7,8 @@ package sqlc
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const addRefundedAmount = `-- name: AddRefundedAmount :one
@@ -174,22 +176,33 @@ func (q *Queries) ListPaymentTransitions(ctx context.Context, paymentID string) 
 	return items, nil
 }
 
-const listPayments = `-- name: ListPayments :many
+const listPaymentsFiltered = `-- name: ListPaymentsFiltered :many
 SELECT id, product_id, amount_jpy, refunded_jpy, state, stripe_payment_intent_id, created_at, updated_at
 FROM payments
-WHERE ($3::payment_state IS NULL OR state = $3::payment_state)
-ORDER BY created_at DESC
-LIMIT $1 OFFSET $2
+WHERE ($1::payment_state IS NULL OR state = $1::payment_state)
+  AND ($2::timestamptz IS NULL OR created_at >= $2::timestamptz)
+  AND ($3::timestamptz IS NULL OR created_at < $3::timestamptz)
+ORDER BY created_at DESC, id DESC
+LIMIT $5 OFFSET $4
 `
 
-type ListPaymentsParams struct {
-	Limit  int32
-	Offset int32
-	State  *PaymentState
+type ListPaymentsFilteredParams struct {
+	State       *PaymentState
+	CreatedFrom pgtype.Timestamptz
+	CreatedTo   pgtype.Timestamptz
+	Offset      int32
+	Limit       int32
 }
 
-func (q *Queries) ListPayments(ctx context.Context, arg ListPaymentsParams) ([]Payment, error) {
-	rows, err := q.db.Query(ctx, listPayments, arg.Limit, arg.Offset, arg.State)
+// 期間は [created_from, created_to) の半開区間。NULLの条件は絞り込まない。
+func (q *Queries) ListPaymentsFiltered(ctx context.Context, arg ListPaymentsFilteredParams) ([]Payment, error) {
+	rows, err := q.db.Query(ctx, listPaymentsFiltered,
+		arg.State,
+		arg.CreatedFrom,
+		arg.CreatedTo,
+		arg.Offset,
+		arg.Limit,
+	)
 	if err != nil {
 		return nil, err
 	}

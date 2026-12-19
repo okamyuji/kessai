@@ -13,6 +13,7 @@ sql:
         emit_exact_table_names: false
         emit_empty_slices: true
         emit_pointers_for_null_types: true
+        emit_enum_valid_method: true
         overrides:
           - column: "*.id"
             go_type: "string"

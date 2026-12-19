@@ -30,3 +30,9 @@ SELECT id, actor, action, subject_type, subject_id, detail, created_at
 FROM audit_logs
 ORDER BY created_at DESC
 LIMIT $1;
+
+-- name: ListAuditLogsBySubject :many
+SELECT id, actor, action, subject_type, subject_id, detail, created_at
+FROM audit_logs
+WHERE subject_type = $1 AND subject_id = $2
+ORDER BY created_at ASC;

@@ -57,7 +57,8 @@ Stripeサンドボックス（Webhook はStripe CLIでローカル転送）
 | payment_intent.succeeded | Capture（`created`からの場合はAuthorizeSucceededとCaptureの連続適用） | 自動キャプチャ時はこのイベントのみが届きます |
 | payment_intent.payment_failed | AuthorizeFailed | 受信後にPaymentIntentをキャンセルします |
 | payment_intent.canceled | Cancel | 自社起点のキャンセル・失効の完了確認 |
-| charge.refunded | RefundPartial / RefundFull | 返金累計と取引金額の比較で判定します |
+
+返金は管理画面（FR-C2）からだけ行い、Stripeダッシュボードからの返金は対象外とします。そのため`charge.refunded`は購読しません。表にない種別のイベントが届いた場合は、遷移も記帳もせずにOutboxを完了し、Webhookの処理状態は`processed`になります。
 
 ### 2.2 Circuit Breakerの状態遷移（ADR-0010、NFR-2）
 
@@ -67,7 +68,7 @@ Stripeサンドボックス（Webhook はStripe CLIでローカル転送）
 | open | - | half_open | - | - |
 | half_open | - | - | closed | open |
 
-閾値は設定値とします（既定: 直近10回中5回失敗でopen、open保持30秒、half_openの試行1回）。ブレーカー状態は管理画面のイベントログ画面に表示します（FR-C3）。
+閾値は設定値とします（既定: 直近10回中5回失敗でopen、open保持30秒、half_openの試行1回）。ブレーカー状態は管理画面の全画面のヘッダに表示し、イベントログ画面ではSSEの更新に合わせて表示し直します（FR-C3）。
 
 ## 3. データモデル
 
@@ -101,20 +102,20 @@ Stripeサンドボックス（Webhook はStripe CLIでローカル転送）
 5. ブラウザはStripeのトークン化フォームで3DS認証を含む確認を完了します。
 6. 結果はWebhook（2.1.1の対応表）で受信し、状態遷移と台帳記帳をOutbox経由で行います。Webhook受信後の後続処理（状態遷移、台帳記帳、SSE配信）が非同期・リトライ可能な部分です。
 
-PaymentIntent作成を同期にするのは`client_secret`の返却がチェックアウト継続の前提だからです。キャプチャと返金のAPI呼び出しも管理者応答に結果を返すため同期です（キャプチャはFR-A2の管理画面操作、返金は4.5節）。Webhook受信後の後続処理はOutbox経由の非同期で、Stripe障害からの復旧後に自動で追いつきます（NFR-2）。
+PaymentIntent作成を同期にするのは`client_secret`の返却がチェックアウト継続の前提だからです。キャプチャと返金のAPI呼び出しも管理者応答に結果を返すため同期です（キャプチャはFR-A2の管理画面操作、返金は4.5節、判断はADR-0018）。Webhook受信後の後続処理はOutbox経由の非同期で、Stripe障害からの復旧後に自動で追いつきます（NFR-2）。
 
 ### 4.2 Webhook受信（FR-B2）
 
 1. 生ボディで署名を検証します。不正は400です。
 2. `webhook_events`へのINSERTとOutboxへの処理イベント追記を同一DBトランザクションで行い、即時200を返します。重い処理はここで行いません。片方だけ成功して残ると、再配信が重複扱いで200を返しイベントが失われるため、原子性が必須です。
 3. `stripe_event_id`の一意制約違反（再配信）はロールバックして200を返します。
-4. リレーワーカーが状態遷移・台帳記帳・SSE配信を実行します。1件のWebhookが複数の遷移に対応する場合（2.1.1の対応表で自動キャプチャ時の`payment_intent.succeeded`がAuthorizeSucceededとCaptureに展開される場合）は、リレーワーカーが遷移イベント列を導出し、同一DBトランザクションで遷移テーブルを順に通して適用します。
+4. リレーワーカーが状態遷移と台帳記帳を実行し、`webhook_events`の状態を`processed`か`failed`に更新します。トランザクションのコミット後に、SSEで管理画面へ更新を通知します。1件のWebhookが複数の遷移に対応する場合（2.1.1の対応表で自動キャプチャ時の`payment_intent.succeeded`がAuthorizeSucceededとCaptureに展開される場合）は、リレーワーカーが遷移イベント列を導出し、同一DBトランザクションで遷移テーブルを順に通して適用します。
 
 ### 4.3 Outboxリレー（ADR-0009、NFR-3）
 
 `SELECT ... FOR UPDATE SKIP LOCKED`で`pending`かつ`next_attempt_at <= now()`のイベントを取得し、実行します。失敗時は`retry_count`をインクリメントし、`2^(retry_count-1)`分（1分、2分、4分、8分、16分）の指数バックオフで`next_attempt_at`を更新します。6回目の失敗で`failed`とし、管理画面に表示します（FR-C3）。初回を含む試行は最大6回で、再スケジュールは5回です（32分のバックオフには到達しません）。処理は消費側冪等（NFR-3）を前提とし、台帳記帳は決定的に導出した`transfer_id`と`UNIQUE(transfer_id, side)`制約への`ON CONFLICT DO NOTHING`で二重記帳を防ぎます（3章）。
 
-Webhookの順序逆転（例: `charge.refunded`が`payment_intent.succeeded`より先に処理される）で遷移テーブル違反になった場合、対象`payments`が非終端状態なら一時的な順序問題とみなして通常のリトライへ回し、終端状態なら恒久的な不正として`failed`に記録します。この判定規則により、順序逆転の自己回復と真の不正遷移の検出を両立します。
+Webhookの順序逆転で遷移テーブル違反になった場合、対象`payments`が非終端状態なら一時的な順序問題とみなして通常のリトライへ回し、終端状態なら恒久的な不正として`failed`に記録します。この判定規則により、順序逆転の自己回復と真の不正遷移の検出を両立します。
 
 ### 4.4 定期ジョブ（internal/housekeeping）
 
@@ -122,7 +123,7 @@ Webhookの順序逆転（例: `charge.refunded`が`payment_intent.succeeded`よ�
 
 ### 4.5 返金（FR-B1、FR-C2）
 
-1. 管理者が返金画面で金額・理由を入力し確認モーダルで確定します（CSRFトークン必須、NFR-5）。
+1. 管理者が決済詳細画面の返金フォームで金額・理由を入力し、確認ダイアログで確定します（CSRFトークン必須、NFR-5）。
 2. 遷移テーブルで`RefundPartial`/`RefundFull`の可否と金額上限を検証し、`audit_logs`へ操作を記録します（FR-D5）。
 3. 返金連番を台帳の返金行数から決定的に導出し、派生キー`{payment_id}:refund:{返金連番}`でStripeの返金APIを同期呼び出しします（ADR-0007）。
 4. Stripe成功後、同一DBトランザクションで`refunded_jpy`加算・状態遷移・台帳記帳（refunds勘定、`transfer_id`は`{payment_id}:refund:{返金連番}`）・監査ログ記録を反映します。
@@ -165,6 +166,7 @@ JSON APIのエラーは`application/problem+json`で返します。type URIカ�
 | Webhook | 署名不正・再配信・順序逆転の統合テスト | FR-B2 |
 | Outboxリレー | 二重実行・障害注入（Stripeモック停止）の統合テスト | NFR-2・NFR-3 |
 | E2E | 購入→3DS→キャプチャ→返金の主要フロー（Playwright、Stripeテストカード） | FR-A1〜A3、FR-B1、FR-D2 |
+| 管理画面E2E | 一覧の絞り込み、確認ダイアログを経た返金とキャプチャ、SSEによるイベントログ更新（Playwright、stripe-mock） | FR-C1〜C3 |
 | 一覧性能 | シードデータ1万件での一覧表示応答時間の実測（1秒以内） | NFR-4、3章のインデックス設計 |
 
 統合テストはDocker ComposeのPostgreSQLを使い、モックDBは使いません（実測原則）。Stripeはstripe-mockまたはサンドボックスを使い分けます。

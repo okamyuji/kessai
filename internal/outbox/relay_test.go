@@ -206,3 +206,179 @@ func TestDefaultBackoff_Doubles(t *testing.T) {
 		}
 	}
 }
+
+func insertWebhookWithOutbox(t *testing.T, ctx context.Context, q *sqlc.Queries) (string, string) {
+	t.Helper()
+	ids := idgen.NewDefault()
+	whID := ids.New()
+	if _, err := q.TryInsertWebhookEvent(ctx, sqlc.TryInsertWebhookEventParams{
+		ID: whID, StripeEventID: "evt_" + whID, EventType: "payment_intent.succeeded", Payload: []byte(`{}`),
+	}); err != nil {
+		t.Fatalf("insert webhook: %v", err)
+	}
+	obxID := ids.New()
+	if _, err := q.EnqueueOutboxEvent(ctx, sqlc.EnqueueOutboxEventParams{
+		ID: obxID, EventType: "payment_intent.succeeded",
+		Payload: []byte(`{"webhook_event_id":"` + whID + `","stripe_event_id":"evt_` + whID + `"}`),
+	}); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	return whID, obxID
+}
+
+func webhookStatus(t *testing.T, ctx context.Context, pool *pgxpool.Pool, id string) string {
+	t.Helper()
+	var s string
+	if err := pool.QueryRow(ctx, `SELECT status::text FROM webhook_events WHERE id = $1`, id).Scan(&s); err != nil {
+		t.Fatalf("webhook status: %v", err)
+	}
+	return s
+}
+
+func alwaysFailRelay(pool *pgxpool.Pool, q *sqlc.Queries, maxRetries int) *outbox.Relay {
+	handler := func(_ context.Context, _ pgx.Tx, _ sqlc.FetchPendingOutboxRow) error {
+		return errors.New("always fail")
+	}
+	r := outbox.New(pool, q, handler, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	r.MaxRetries = maxRetries
+	r.Backoff = func(int) time.Duration { return 0 }
+	r.Now = func() time.Time { return time.Now().Add(-time.Minute) }
+	return r
+}
+
+func TestRunOnce_marks_webhook_event_failed_when_retries_exhausted(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	q := sqlc.New(pool)
+	whID, _ := insertWebhookWithOutbox(t, ctx, q)
+
+	r := alwaysFailRelay(pool, q, 1)
+	if _, err := r.RunOnce(ctx); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	if got := webhookStatus(t, ctx, pool, whID); got != "failed" {
+		t.Fatalf("webhook status=%s want failed", got)
+	}
+}
+
+func TestRunOnce_keeps_webhook_event_received_while_rescheduled(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	q := sqlc.New(pool)
+	whID, _ := insertWebhookWithOutbox(t, ctx, q)
+
+	r := alwaysFailRelay(pool, q, 3)
+	if _, err := r.RunOnce(ctx); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	if got := webhookStatus(t, ctx, pool, whID); got != "received" {
+		t.Fatalf("webhook status=%s want received", got)
+	}
+}
+
+func TestRunOnce_failed_outbox_without_webhook_event_id_still_marks_outbox_failed(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	q := sqlc.New(pool)
+	enqueue(t, ctx, q, "test.nowebhook")
+
+	r := alwaysFailRelay(pool, q, 1)
+	if _, err := r.RunOnce(ctx); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	rows, _ := q.ListOutboxEvents(ctx, 10)
+	if len(rows) != 1 || rows[0].Status != sqlc.OutboxStatusFailed {
+		t.Fatalf("outbox rows=%+v want 1 failed", rows)
+	}
+}
+
+// failingCommitPool Commitだけを失敗させるトランザクションを返すPool。
+type failingCommitPool struct{ inner *pgxpool.Pool }
+
+func (p failingCommitPool) Begin(ctx context.Context) (pgx.Tx, error) {
+	tx, err := p.inner.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return failingCommitTx{Tx: tx}, nil
+}
+
+type failingCommitTx struct{ pgx.Tx }
+
+func (t failingCommitTx) Commit(ctx context.Context) error {
+	_ = t.Rollback(ctx)
+	return errors.New("commit failed")
+}
+
+func countingRelay(pool outbox.Pool, q *sqlc.Queries, handlerErr error, maxRetries int) (*outbox.Relay, *int) {
+	calls := 0
+	handler := func(_ context.Context, _ pgx.Tx, _ sqlc.FetchPendingOutboxRow) error { return handlerErr }
+	r := outbox.New(pool, q, handler, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	r.MaxRetries = maxRetries
+	r.Backoff = func(int) time.Duration { return time.Minute }
+	r.AfterCommit = func() { calls++ }
+	return r, &calls
+}
+
+func TestRunOnce_calls_AfterCommit_after_successful_commit(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	q := sqlc.New(pool)
+	enqueue(t, ctx, q, "test.ok")
+
+	r, calls := countingRelay(pool, q, nil, 3)
+	if _, err := r.RunOnce(ctx); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	if *calls != 1 {
+		t.Fatalf("AfterCommit calls=%d want 1", *calls)
+	}
+}
+
+func TestRunOnce_calls_AfterCommit_when_events_are_rescheduled_or_failed(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		maxRetries int
+	}{{"rescheduled", 3}, {"failed", 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := requirePG(t)
+			ctx := context.Background()
+			q := sqlc.New(pool)
+			enqueue(t, ctx, q, "test.fail")
+
+			r, calls := countingRelay(pool, q, errors.New("boom"), tc.maxRetries)
+			if _, err := r.RunOnce(ctx); err != nil {
+				t.Fatalf("RunOnce: %v", err)
+			}
+			if *calls != 1 {
+				t.Fatalf("AfterCommit calls=%d want 1", *calls)
+			}
+		})
+	}
+}
+
+func TestRunOnce_skips_AfterCommit_when_no_events(t *testing.T) {
+	pool := requirePG(t)
+	r, calls := countingRelay(pool, sqlc.New(pool), nil, 3)
+	if _, err := r.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	if *calls != 0 {
+		t.Fatalf("AfterCommit calls=%d want 0", *calls)
+	}
+}
+
+func TestRunOnce_skips_AfterCommit_when_commit_fails(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	q := sqlc.New(pool)
+	enqueue(t, ctx, q, "test.ok")
+
+	r, calls := countingRelay(failingCommitPool{inner: pool}, q, nil, 3)
+	if _, err := r.RunOnce(ctx); err == nil {
+		t.Fatal("Commit失敗はエラーを返すべき")
+	}
+	if *calls != 0 {
+		t.Fatalf("AfterCommit calls=%d want 0", *calls)
+	}
+}

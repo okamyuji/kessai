@@ -44,6 +44,41 @@ func (q *Queries) ListWebhookEvents(ctx context.Context, limit int32) ([]Webhook
 	return items, nil
 }
 
+const listWebhookEventsByPaymentIntent = `-- name: ListWebhookEventsByPaymentIntent :many
+SELECT id, stripe_event_id, event_type, payload, status, received_at, processed_at
+FROM webhook_events
+WHERE payload->'data'->'object'->>'id' = $1::text
+ORDER BY received_at ASC
+`
+
+func (q *Queries) ListWebhookEventsByPaymentIntent(ctx context.Context, paymentIntentID string) ([]WebhookEvent, error) {
+	rows, err := q.db.Query(ctx, listWebhookEventsByPaymentIntent, paymentIntentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []WebhookEvent{}
+	for rows.Next() {
+		var i WebhookEvent
+		if err := rows.Scan(
+			&i.ID,
+			&i.StripeEventID,
+			&i.EventType,
+			&i.Payload,
+			&i.Status,
+			&i.ReceivedAt,
+			&i.ProcessedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markWebhookProcessed = `-- name: MarkWebhookProcessed :exec
 UPDATE webhook_events SET status = 'processed', processed_at = now() WHERE id = $1
 `

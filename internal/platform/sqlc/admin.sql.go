@@ -157,3 +157,43 @@ func (q *Queries) ListAuditLogs(ctx context.Context, limit int32) ([]AuditLog, e
 	}
 	return items, nil
 }
+
+const listAuditLogsBySubject = `-- name: ListAuditLogsBySubject :many
+SELECT id, actor, action, subject_type, subject_id, detail, created_at
+FROM audit_logs
+WHERE subject_type = $1 AND subject_id = $2
+ORDER BY created_at ASC
+`
+
+type ListAuditLogsBySubjectParams struct {
+	SubjectType string
+	SubjectID   string
+}
+
+func (q *Queries) ListAuditLogsBySubject(ctx context.Context, arg ListAuditLogsBySubjectParams) ([]AuditLog, error) {
+	rows, err := q.db.Query(ctx, listAuditLogsBySubject, arg.SubjectType, arg.SubjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AuditLog{}
+	for rows.Next() {
+		var i AuditLog
+		if err := rows.Scan(
+			&i.ID,
+			&i.Actor,
+			&i.Action,
+			&i.SubjectType,
+			&i.SubjectID,
+			&i.Detail,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

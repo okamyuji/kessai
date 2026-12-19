@@ -44,13 +44,24 @@ func (h *Handler) Handle(ctx context.Context, tx pgx.Tx, evt sqlc.FetchPendingOu
 	if err := json.Unmarshal(evt.Payload, &meta); err != nil {
 		return fmt.Errorf("outboxhandler: payload parse: %w", err)
 	}
+	if err := h.process(ctx, tx, evt.EventType, meta.StripeEventID); err != nil {
+		return err
+	}
+	if err := h.Queries.WithTx(tx).MarkWebhookProcessed(ctx, meta.WebhookEventID); err != nil {
+		return fmt.Errorf("MarkWebhookProcessed: %w", err)
+	}
+	return nil
+}
+
+// process Stripeイベントに対応する決済の状態遷移と記帳を行います。
+func (h *Handler) process(ctx context.Context, tx pgx.Tx, eventType, stripeEventID string) error {
 	whRow, err := h.Queries.WithTx(tx).ListWebhookEvents(ctx, 1000) // 少数件想定
 	if err != nil {
 		return fmt.Errorf("list webhook: %w", err)
 	}
 	var payment map[string]any
 	for _, r := range whRow {
-		if r.StripeEventID == meta.StripeEventID {
+		if r.StripeEventID == stripeEventID {
 			if err := json.Unmarshal(r.Payload, &payment); err != nil {
 				return fmt.Errorf("payload: %w", err)
 			}
@@ -76,7 +87,7 @@ func (h *Handler) Handle(ctx context.Context, tx pgx.Tx, evt sqlc.FetchPendingOu
 		return nil
 	}
 	paymentID := rows[0]
-	return h.applyByEventType(ctx, tx, paymentID, evt.EventType, amount)
+	return h.applyByEventType(ctx, tx, paymentID, eventType, amount)
 }
 
 // applyByEventType Stripeイベント種別ごとに遷移＋記帳
