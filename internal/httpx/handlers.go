@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/okamyuji/kessai/internal/httpx/httpxproto"
 	"github.com/okamyuji/kessai/internal/payment"
 	"github.com/okamyuji/kessai/internal/payment/stripeclient"
 	"github.com/okamyuji/kessai/internal/platform/idgen"
@@ -34,6 +35,8 @@ type CheckoutDeps struct {
 	WebhookHandler http.Handler
 	// AdminMux 管理画面用サブルータ（未指定なら/admin配下は404）
 	AdminMux http.Handler
+	// PSPLimiter Stripeを呼ぶ公開ルートを送信元IPごとに制限する（未指定なら制限しない）
+	PSPLimiter interface{ Allow(key string) bool }
 }
 
 // NewMux ルーターを構築します
@@ -46,8 +49,8 @@ func NewMux(deps CheckoutDeps, csrfKey []byte, staticDir string) http.Handler {
 	})
 	mux.HandleFunc("GET /{$}", indexHandler(deps))
 	mux.HandleFunc("GET /tokusho", tokushoHandler(deps))
-	mux.HandleFunc("POST /checkout", checkoutSubmitHandler(deps))
-	mux.HandleFunc("GET /pay/{payment_id}", confirmHandler(deps))
+	mux.Handle("POST /checkout", limitPSP(deps, checkoutSubmitHandler(deps)))
+	mux.Handle("GET /pay/{payment_id}", limitPSP(deps, confirmHandler(deps)))
 	mux.HandleFunc("GET /complete/{payment_id}", completeHandler(deps))
 	// 静的ファイル配信
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.Dir(staticDir))))
@@ -153,7 +156,7 @@ func checkoutSubmitHandler(deps CheckoutDeps) http.HandlerFunc {
 	}
 }
 
-// confirmHandler GET /pay/{payment_id}: idempotency_keysのsnapshotからclient_secretを再取得して表示
+// confirmHandler GET /pay/{payment_id}: client_secretは保存しないので、表示のたびにStripeから取り直す
 func confirmHandler(deps CheckoutDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		paymentID := r.PathValue("payment_id")
@@ -241,11 +244,25 @@ func classifyPaymentError(err error) *problem.Problem {
 	case errors.Is(err, errPaymentNotFound):
 		return problem.Validation(err.Error())
 	case errors.Is(err, payment.ErrIdempotencyConflict):
-		return problem.IdempotencyConflict(err.Error())
+		return problem.IdempotencyConflict("同じ冪等キーで内容の異なる要求が送られた")
 	case errors.Is(err, payment.ErrIdempotencyInProgress):
-		return problem.IdempotencyInProgress(err.Error())
+		return problem.IdempotencyInProgress("同じ冪等キーの先行処理がまだ終わっていない")
 	case errors.Is(err, stripeclient.ErrPSPUnavailable):
-		return problem.PSPUnavailable(err.Error())
+		return problem.PSPUnavailable("決済代行が一時的に利用できない。時間を置いて再試行する")
 	}
 	return nil
+}
+
+// limitPSP 未認証の連打でStripeのレート制限に当たらないよう、送信元IPごとに回数を制限する
+func limitPSP(deps CheckoutDeps, next http.HandlerFunc) http.Handler {
+	if deps.PSPLimiter == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !deps.PSPLimiter.Allow(httpxproto.ClientIP(r)) {
+			WriteProblem(w, deps.Logger, problem.RateLimited("リクエストが多すぎる。時間を置いて再試行する"))
+			return
+		}
+		next(w, r)
+	})
 }

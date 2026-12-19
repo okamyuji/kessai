@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 
 	stripe "github.com/stripe/stripe-go/v87"
 
@@ -92,7 +93,7 @@ func (c *realClient) CreatePaymentIntent(ctx context.Context, req CreateIntentRe
 	}
 	derived, err := idempotency.Derive(req.IdempotencyMaster, idempotency.OpCreate, 0)
 	if err != nil {
-		permit.Failure()
+		permit.Ignore()
 		return nil, fmt.Errorf("stripeclient: idempotency: %w", err)
 	}
 	amount := req.Amount.Int64()
@@ -107,11 +108,10 @@ func (c *realClient) CreatePaymentIntent(ctx context.Context, req CreateIntentRe
 	}
 	params.SetIdempotencyKey(derived)
 	pi, err := c.api.V1PaymentIntents.Create(ctx, params)
+	report(permit, err)
 	if err != nil {
-		permit.Failure()
 		return nil, fmt.Errorf("stripeclient: PaymentIntent作成失敗: %w", err)
 	}
-	permit.Success()
 	return intentFromStripe(pi), nil
 }
 
@@ -122,18 +122,17 @@ func (c *realClient) CapturePaymentIntent(ctx context.Context, req CaptureReques
 	}
 	derived, err := idempotency.Derive(req.IdempotencyMaster, idempotency.OpCapture, 0)
 	if err != nil {
-		permit.Failure()
+		permit.Ignore()
 		return nil, fmt.Errorf("stripeclient: idempotency: %w", err)
 	}
 	amount := req.Amount.Int64()
 	params := &stripe.PaymentIntentCaptureParams{AmountToCapture: &amount}
 	params.SetIdempotencyKey(derived)
 	pi, err := c.api.V1PaymentIntents.Capture(ctx, req.PaymentIntentID, params)
+	report(permit, err)
 	if err != nil {
-		permit.Failure()
 		return nil, fmt.Errorf("stripeclient: Capture失敗: %w", err)
 	}
-	permit.Success()
 	return intentFromStripe(pi), nil
 }
 
@@ -143,11 +142,10 @@ func (c *realClient) RetrievePaymentIntent(ctx context.Context, id string) (*Int
 		return nil, ErrPSPUnavailable
 	}
 	pi, err := c.api.V1PaymentIntents.Retrieve(ctx, id, nil)
+	report(permit, err)
 	if err != nil {
-		permit.Failure()
 		return nil, fmt.Errorf("stripeclient: PaymentIntent取得失敗: %w", err)
 	}
-	permit.Success()
 	return intentFromStripe(pi), nil
 }
 
@@ -170,7 +168,7 @@ func (c *realClient) Refund(ctx context.Context, req RefundRequest) (*Refund, er
 	}
 	derived, err := idempotency.Derive(req.IdempotencyMaster, idempotency.OpRefund, req.RefundSeq)
 	if err != nil {
-		permit.Failure()
+		permit.Ignore()
 		return nil, fmt.Errorf("stripeclient: idempotency: %w", err)
 	}
 	amount := req.Amount.Int64()
@@ -181,17 +179,34 @@ func (c *realClient) Refund(ctx context.Context, req RefundRequest) (*Refund, er
 	}
 	params.SetIdempotencyKey(derived)
 	rf, err := c.api.V1Refunds.Create(ctx, params)
+	report(permit, err)
 	if err != nil {
-		permit.Failure()
 		return nil, fmt.Errorf("stripeclient: Refund失敗: %w", err)
 	}
-	permit.Success()
 	return &Refund{
 		ID:              rf.ID,
 		Status:          string(rf.Status),
 		AmountJPY:       rf.Amount,
 		PaymentIntentID: piIDFrom(rf.PaymentIntent),
 	}, nil
+}
+
+// report Stripe呼び出しの結果をブレーカーへ報告します。
+// 4xx（429を除く）はStripeが正常に応答した要求の誤りなので成功に数えます。
+// 429はStripeが控えるよう求めている合図なので失敗に数えます。
+// 呼び出し側の取り消しはStripeの状態を表さないので数えません。
+func report(permit *breaker.Permit, err error) {
+	var se *stripe.Error
+	switch {
+	case err == nil:
+		permit.Success()
+	case errors.Is(err, context.Canceled):
+		permit.Ignore()
+	case errors.As(err, &se) && se.HTTPStatusCode >= 400 && se.HTTPStatusCode < 500 && se.HTTPStatusCode != http.StatusTooManyRequests:
+		permit.Success()
+	default:
+		permit.Failure()
+	}
 }
 
 func intentFromStripe(pi *stripe.PaymentIntent) *Intent {

@@ -138,7 +138,7 @@ func (h *Handler) writeCaptureLedger(ctx context.Context, tx pgx.Tx, paymentID s
 	}
 	qTx := h.Queries.WithTx(tx)
 	for _, e := range []ledger.Entry{transfer.Debit, transfer.Credit} {
-		if err := qTx.InsertLedgerEntry(ctx, sqlc.InsertLedgerEntryParams{
+		if _, err := qTx.InsertLedgerEntry(ctx, sqlc.InsertLedgerEntryParams{
 			ID:         h.IDs.New(),
 			TransferID: e.TransferID,
 			Account:    sqlc.LedgerAccount(e.Account),

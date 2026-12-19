@@ -120,7 +120,7 @@ func (b *Breaker) Allow() (permit *Permit, err error) {
 	return &Permit{b: b}, nil
 }
 
-// Permit 呼び出し許可トークン。結果は Success か Failure で必ず報告する
+// Permit 呼び出し許可トークン。結果は Success、Failure、Ignore のどれかで必ず報告する
 type Permit struct {
 	b        *Breaker
 	reported bool
@@ -142,6 +142,20 @@ func (p *Permit) Failure() {
 	}
 	p.reported = true
 	p.b.record(false)
+}
+
+// Ignore 結果がPSPの状態を表さない呼び出し（呼び出し側の取り消しなど）を、成否に数えずに終えます。
+// half-openでは試行の枠だけを返します。
+func (p *Permit) Ignore() {
+	if p == nil || p.reported {
+		return
+	}
+	p.reported = true
+	p.b.mu.Lock()
+	defer p.b.mu.Unlock()
+	if p.b.state == StateHalfOpen && p.b.probesRunning > 0 {
+		p.b.probesRunning--
+	}
 }
 
 func (b *Breaker) record(success bool) {

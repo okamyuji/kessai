@@ -237,7 +237,13 @@ func TestIntegration_Migration0003_RemovesStoredClientSecret(t *testing.T) {
 	if err != nil {
 		t.Fatalf("insert: %v", err)
 	}
-	up, err := os.ReadFile("../../db/migrations/0003_drop_client_secret_from_snapshots.up.sql")
+	_, err = pool.Exec(ctx, `INSERT INTO webhook_events (id, stripe_event_id, event_type, payload) VALUES
+		('01HDDDDDDDDDDDDDDDDDDDDDDD', 'evt_1', 'payment_intent.succeeded', '{"id":"evt_1","data":{"object":{"id":"pi_1","client_secret":"pi_1_secret_x"}}}'),
+		('01HEEEEEEEEEEEEEEEEEEEEEEE', 'evt_2', 'charge.refunded', '{"id":"evt_2","data":{"object":{"id":"re_1"}}}')`)
+	if err != nil {
+		t.Fatalf("insert webhook: %v", err)
+	}
+	up, err := os.ReadFile("../../db/migrations/0003_drop_stored_client_secrets.up.sql")
 	if err != nil {
 		t.Fatalf("read migration: %v", err)
 	}
@@ -269,5 +275,25 @@ func TestIntegration_Migration0003_RemovesStoredClientSecret(t *testing.T) {
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("スナップショット:\n%s", strings.Join(got, "\n"))
+	}
+	var payloads []string
+	wrows, err := pool.Query(ctx, `SELECT payload::text FROM webhook_events ORDER BY stripe_event_id`)
+	if err != nil {
+		t.Fatalf("select webhook: %v", err)
+	}
+	defer wrows.Close()
+	for wrows.Next() {
+		var p string
+		if err := wrows.Scan(&p); err != nil {
+			t.Fatal(err)
+		}
+		payloads = append(payloads, p)
+	}
+	wantPayloads := []string{
+		`{"id": "evt_1", "data": {"object": {"id": "pi_1"}}}`,
+		`{"id": "evt_2", "data": {"object": {"id": "re_1"}}}`,
+	}
+	if strings.Join(payloads, "\n") != strings.Join(wantPayloads, "\n") {
+		t.Fatalf("webhook payload:\n%s", strings.Join(payloads, "\n"))
 	}
 }

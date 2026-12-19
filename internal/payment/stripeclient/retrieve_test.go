@@ -65,3 +65,39 @@ func TestRetrievePaymentIntent_FailureOpensBreakerThenSkipsStripe(t *testing.T) 
 		t.Fatalf("Open中にStripeを呼んだ: calls=%d", calls.Load())
 	}
 }
+
+func TestRetrievePaymentIntent_BreakerCountsOnlyPSPFaults(t *testing.T) {
+	cases := []struct {
+		name     string
+		status   int
+		ctx      func() context.Context
+		wantOpen bool
+	}{
+		{"400は要求の誤りなので数えない", http.StatusBadRequest, context.Background, false},
+		{"404は要求の誤りなので数えない", http.StatusNotFound, context.Background, false},
+		{"429はStripeが控えるよう求めているので数える", http.StatusTooManyRequests, context.Background, true},
+		{"500は数える", http.StatusInternalServerError, context.Background, true},
+		{"期限切れは通信の失敗として数える", http.StatusOK, func() context.Context {
+			ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+			t.Cleanup(cancel)
+			return ctx
+		}, true},
+		{"呼び出し側の取り消しは数えない", http.StatusOK, func() context.Context {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			return ctx
+		}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			br := breaker.New(breaker.Config{FailureWindow: 1, FailureThreshold: 1, OpenDuration: time.Hour, HalfOpenMaxProbes: 1})
+			client, _, _ := newRetrieveClient(t, c.status, br)
+			if _, err := client.RetrievePaymentIntent(c.ctx(), "pi_x"); err == nil {
+				t.Fatalf("エラーを返すはず")
+			}
+			if got := br.State() == breaker.StateOpen; got != c.wantOpen {
+				t.Fatalf("open=%v want %v", got, c.wantOpen)
+			}
+		})
+	}
+}

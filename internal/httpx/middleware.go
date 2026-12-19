@@ -200,6 +200,9 @@ func newStatusRecorder(w http.ResponseWriter) *flushableRecorder {
 	return &flushableRecorder{statusRecorder: base}
 }
 
+// Unwrap http.ResponseControllerが元のResponseWriterへ届くようにする
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
 // Status 記録済みステータス
 func (r *statusRecorder) Status() int { return r.status }
 

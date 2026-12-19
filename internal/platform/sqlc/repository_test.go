@@ -150,14 +150,14 @@ func TestInsertLedgerEntry_ConflictSuppressesDuplicate(t *testing.T) {
 		AmountJpy:  1000,
 		PaymentID:  payID,
 	}
-	if err := q.InsertLedgerEntry(ctx, params); err != nil {
-		t.Fatalf("1回目: %v", err)
+	if n, err := q.InsertLedgerEntry(ctx, params); err != nil || n != 1 {
+		t.Fatalf("1回目: n=%d err=%v", n, err)
 	}
 	// 同じtransfer_id+sideで再実行 → DO NOTHING（エラーにならず、行は増えない）
 	params2 := params
 	params2.ID = ids.New()
-	if err := q.InsertLedgerEntry(ctx, params2); err != nil {
-		t.Fatalf("2回目: %v", err)
+	if n, err := q.InsertLedgerEntry(ctx, params2); err != nil || n != 0 {
+		t.Fatalf("2回目: n=%d err=%v", n, err)
 	}
 	rows, err := q.ListLedgerByPayment(ctx, payID)
 	if err != nil {

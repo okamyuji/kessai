@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // SSEHub 単一プロセス内での Server-Sent Events 配信ハブです（03-basic-design FR-C3）。
@@ -52,6 +53,10 @@ func (h *SSEHub) Handler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
+	// 長く開いたままの接続なので、サーバー全体のWriteTimeoutをこの接続だけ外す
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Time{}); err != nil {
+		h.logger.Warn("SSEの書き込み期限を外せない", "err", err)
+	}
 
 	ch := make(chan string, h.bufSize)
 	id := h.nextID.Add(1)

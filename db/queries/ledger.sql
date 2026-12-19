@@ -1,4 +1,4 @@
--- name: InsertLedgerEntry :exec
+-- name: InsertLedgerEntry :execrows
 -- transfer_id + side の複合UNIQUE制約により、Outboxリトライ再実行では二重記帳を防ぐ
 INSERT INTO ledger_entries (id, transfer_id, account, side, amount_jpy, payment_id)
 VALUES ($1, $2, $3, $4, $5, $6)

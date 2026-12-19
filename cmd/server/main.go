@@ -101,6 +101,7 @@ func main() {
 		Logger: lg, Queries: q, UseCase: uc, Stripe: sc, IDGen: idgen.NewDefault(),
 		PubKey: cfg.StripePublishableKey, StripeMock: cfg.StripeMockURL != "", Tokusho: tokusho,
 		WebhookHandler: webhookRecv, AdminMux: adminMux,
+		PSPLimiter: admin.NewRateLimiter(time.Minute, 30),
 	}
 	handler := httpx.NewMux(deps, []byte(cfg.SessionSigningKey), "web/static")
 

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/okamyuji/kessai/internal/payment/stripeclient"
 	"github.com/okamyuji/kessai/internal/platform/idgen"
 )
 
@@ -128,7 +129,7 @@ func TestRefund_htmx_over_remaining_returns_problem_without_HX_Refresh(t *testin
 	if rr.Code != http.StatusUnprocessableEntity || rr.Header().Get("HX-Refresh") != "" {
 		t.Fatalf("status=%d HX-Refresh=%q", rr.Code, rr.Header().Get("HX-Refresh"))
 	}
-	if !strings.Contains(rr.Body.String(), "/problems/refund-exceeds-amount") {
+	if !strings.Contains(rr.Body.String(), "/problems/refund-exceeds-amount") || !strings.Contains(rr.Body.String(), `"detail":"返金額が残額を超える"`) {
 		t.Fatalf("body=%s", rr.Body.String())
 	}
 }
@@ -148,6 +149,19 @@ func TestCapture_htmx_non_authorized_returns_problem(t *testing.T) {
 	rr := recordAndCall(deps.Capture, htmxPOST(t, "/admin/payments/"+paymentID+"/capture", "", paymentID))
 	if rr.Code != http.StatusConflict || rr.Header().Get("HX-Refresh") != "" {
 		t.Fatalf("status=%d HX-Refresh=%q", rr.Code, rr.Header().Get("HX-Refresh"))
+	}
+	if !strings.Contains(rr.Body.String(), `"detail":"この状態の決済はキャプチャできない"`) {
+		t.Fatalf("body=%s", rr.Body.String())
+	}
+}
+
+func TestRefund_htmx_psp_unavailable_returns_503_without_internal_prefix(t *testing.T) {
+	pool := requirePG(t)
+	paymentID, deps, _, stripe := setupCapturedPayment(t, context.Background(), pool)
+	stripe.err = stripeclient.ErrPSPUnavailable
+	rr := recordAndCall(deps.Refund, htmxPOST(t, "/admin/payments/"+paymentID+"/refund", "amount_jpy=100", paymentID))
+	if rr.Code != http.StatusServiceUnavailable || !strings.Contains(rr.Body.String(), `"detail":"決済代行が一時的に利用できない。時間を置いて再試行する"`) {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
 	}
 }
 

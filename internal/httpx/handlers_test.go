@@ -90,7 +90,7 @@ func (s *stubStripe) Refund(context.Context, stripeclient.RefundRequest) (*strip
 	return nil, nil
 }
 
-func newServer(t *testing.T, pool *pgxpool.Pool) (*httptest.Server, *stubStripe) {
+func newServer(t *testing.T, pool *pgxpool.Pool, opts ...func(*httpx.CheckoutDeps)) (*httptest.Server, *stubStripe) {
 	t.Helper()
 	q := sqlc.New(pool)
 	store := payment.NewPGStore(pool, q)
@@ -108,6 +108,9 @@ func newServer(t *testing.T, pool *pgxpool.Pool) (*httptest.Server, *stubStripe)
 			PaymentTiming: "クレジット即時", DeliveryTiming: "決済完了と同時",
 			WithdrawalAndReturns: "キャンセル不可",
 		},
+	}
+	for _, o := range opts {
+		o(&deps)
 	}
 	key := []byte("test-key-that-is-32-bytes-long!!01")
 	h := httpx.NewMux(deps, key, "../../web/static")
@@ -528,11 +531,12 @@ func TestClassifyPaymentError_AllBranches(t *testing.T) {
 		name   string
 		err    error
 		status int
+		detail string
 	}{
-		{"conflict", payment.ErrIdempotencyConflict, 409},
-		{"in-progress", payment.ErrIdempotencyInProgress, 409},
-		{"psp-unavailable", stripeclient.ErrPSPUnavailable, 503},
-		{"internal", errors.New("unknown"), 500},
+		{"conflict", payment.ErrIdempotencyConflict, 409, "同じ冪等キーで内容の異なる要求が送られた"},
+		{"in-progress", payment.ErrIdempotencyInProgress, 409, "同じ冪等キーの先行処理がまだ終わっていない"},
+		{"psp-unavailable", stripeclient.ErrPSPUnavailable, 503, "決済代行が一時的に利用できない。時間を置いて再試行する"},
+		{"internal", errors.New("unknown"), 500, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -541,6 +545,9 @@ func TestClassifyPaymentError_AllBranches(t *testing.T) {
 			httpx.TranslatePaymentErrorForTest(rec, slog.New(slog.NewTextHandler(io.Discard, nil)), tc.err)
 			if rec.Code != tc.status {
 				t.Fatalf("status=%d want %d", rec.Code, tc.status)
+			}
+			if tc.detail != "" && !strings.Contains(rec.Body.String(), `"detail":"`+tc.detail+`"`) {
+				t.Fatalf("body=%s want detail %q", rec.Body.String(), tc.detail)
 			}
 		})
 	}
@@ -588,4 +595,44 @@ func extractCSRFToken(html string) string {
 		return ""
 	}
 	return html[j : j+k]
+}
+
+// allowN 先頭n回だけ許し、渡された鍵を記録する
+type allowN struct {
+	n    int
+	keys []string
+}
+
+func (l *allowN) Allow(key string) bool {
+	l.keys = append(l.keys, key)
+	return len(l.keys) <= l.n
+}
+
+// TestPSPRoutes_RateLimitedByClientIP Stripeを呼ぶ公開ルートが送信元IPごとに制限され、超えたらStripeを呼ばずに429を返すことを検証する
+func TestPSPRoutes_RateLimitedByClientIP(t *testing.T) {
+	pool := requirePG(t)
+	productID := seedProduct(t, context.Background(), pool)
+	lim := &allowN{n: 1}
+	srv, sc := newServer(t, pool, func(d *httpx.CheckoutDeps) { d.PSPLimiter = lim })
+	c := newClient(t)
+	loc := createPaymentViaCheckout(t, c, srv.URL, productID)
+	if loc == "" {
+		t.Fatalf("1回目のPOST /checkoutが通らない")
+	}
+
+	resp, err := c.Get(srv.URL + loc)
+	if err != nil {
+		t.Fatalf("GET confirm: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusTooManyRequests || !strings.Contains(string(body), "/problems/rate-limited") {
+		t.Fatalf("status=%d body=%s", resp.StatusCode, body)
+	}
+	if sc.retrieveCalls != 0 {
+		t.Fatalf("制限中にStripeを呼んだ: %d", sc.retrieveCalls)
+	}
+	if strings.Join(lim.keys, ",") != "127.0.0.1,127.0.0.1" {
+		t.Fatalf("鍵=%v", lim.keys)
+	}
 }

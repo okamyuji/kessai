@@ -6,9 +6,11 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -77,6 +79,14 @@ type stubStripeRefund struct {
 	err      error
 	seqs     []int
 	captures []stripeclient.CaptureRequest
+	// afterSuccess Stripe成功を返す直前に呼ぶ（ブラウザ切断の再現用）
+	afterSuccess func()
+}
+
+func (s *stubStripeRefund) succeeded() {
+	if s.afterSuccess != nil {
+		s.afterSuccess()
+	}
 }
 
 func (*stubStripeRefund) CreatePaymentIntent(context.Context, stripeclient.CreateIntentRequest) (*stripeclient.Intent, error) {
@@ -90,6 +100,7 @@ func (s *stubStripeRefund) CapturePaymentIntent(_ context.Context, req stripecli
 	if s.err != nil {
 		return nil, s.err
 	}
+	s.succeeded()
 	return &stripeclient.Intent{ID: req.PaymentIntentID, Status: "succeeded", AmountJPY: req.Amount.Int64()}, nil
 }
 func (s *stubStripeRefund) Refund(_ context.Context, req stripeclient.RefundRequest) (*stripeclient.Refund, error) {
@@ -97,6 +108,7 @@ func (s *stubStripeRefund) Refund(_ context.Context, req stripeclient.RefundRequ
 	if s.err != nil {
 		return nil, s.err
 	}
+	s.succeeded()
 	return &stripeclient.Refund{ID: "re_" + req.IdempotencyMaster, Status: "succeeded", AmountJPY: req.Amount.Int64(), PaymentIntentID: req.PaymentIntentID}, nil
 }
 
@@ -650,4 +662,134 @@ func TestLogout_ExpiresSessionCookieWithSecureAttributes(t *testing.T) {
 		t.Fatalf("session cookieを失効させていない: %+v", cookies)
 	}
 	assertHardenedCookie(t, cookies[0])
+}
+
+// TestExecuteRefund_RecordsEvenIfClientDisconnectsAfterStripe Stripe返金の成功後に要求が取り消されても、DBへ記録することを検証する
+func TestExecuteRefund_RecordsEvenIfClientDisconnectsAfterStripe(t *testing.T) {
+	pool := requirePG(t)
+	paymentID, deps, _, stripe := setupCapturedPayment(t, context.Background(), pool)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stripe.afterSuccess = cancel
+
+	res, err := deps.ExecuteRefund(ctx, paymentID, money.MustNew(300), "切断", "admin-1")
+	if err != nil {
+		t.Fatalf("refund: %v", err)
+	}
+	if res.RefundedJPY != 300 {
+		t.Fatalf("res=%+v", res)
+	}
+	pay, err := sqlc.New(pool).GetPayment(context.Background(), paymentID)
+	if err != nil {
+		t.Fatalf("GetPayment: %v", err)
+	}
+	if pay.RefundedJpy != 300 || pay.State != sqlc.PaymentStatePartiallyRefunded {
+		t.Fatalf("DBに返金が記録されていない: refunded=%d state=%s", pay.RefundedJpy, pay.State)
+	}
+}
+
+// TestExecuteCapture_RecordsEvenIfClientDisconnectsAfterStripe Stripeキャプチャの成功後に要求が取り消されても、DBへ記録することを検証する
+func TestExecuteCapture_RecordsEvenIfClientDisconnectsAfterStripe(t *testing.T) {
+	pool := requirePG(t)
+	paymentID, deps, _, stripe := setupPaymentInState(t, context.Background(), pool, "authorized")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stripe.afterSuccess = cancel
+
+	if _, err := deps.ExecuteCapture(ctx, paymentID, "admin-1"); err != nil {
+		t.Fatalf("capture: %v", err)
+	}
+	pay, err := sqlc.New(pool).GetPayment(context.Background(), paymentID)
+	if err != nil {
+		t.Fatalf("GetPayment: %v", err)
+	}
+	if pay.State != sqlc.PaymentStateCaptured {
+		t.Fatalf("DBにキャプチャが記録されていない: state=%s", pay.State)
+	}
+}
+
+// TestExecuteRefund_HugeAmountAfterPartialRefund_ExceedsWithoutCallingStripe 累計との和があふれる金額でも超過として弾き、Stripeを呼ばないことを検証する
+func TestExecuteRefund_HugeAmountAfterPartialRefund_ExceedsWithoutCallingStripe(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	paymentID, deps, _, stripe := setupCapturedPayment(t, ctx, pool)
+	if _, err := deps.ExecuteRefund(ctx, paymentID, money.MustNew(400), "一部", "admin-1"); err != nil {
+		t.Fatalf("refund1: %v", err)
+	}
+	_, err := deps.ExecuteRefund(ctx, paymentID, money.MustNew(math.MaxInt64), "巨大", "admin-1")
+	if !errors.Is(err, admin.ErrExceedsAmount) {
+		t.Fatalf("err=%v want ErrExceedsAmount", err)
+	}
+	if len(stripe.seqs) != 1 {
+		t.Fatalf("超過の金額でStripeを呼んだ: seqs=%v", stripe.seqs)
+	}
+}
+
+// TestExecuteRefund_ConcurrentSameAmount_AppliesOnce 同じ金額の返金が重なり、Stripeが同じ返金を返しても、返金累計と監査ログを二重に記録しないことを検証する
+func TestExecuteRefund_ConcurrentSameAmount_AppliesOnce(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	paymentID, deps, _, stripe := setupCapturedPayment(t, ctx, pool)
+	// 1つ目がStripeから戻った直後、DBへ書く前に、別の端末の返金を割り込ませる
+	stripe.afterSuccess = func() {
+		stripe.afterSuccess = nil
+		if _, err := deps.ExecuteRefund(ctx, paymentID, money.MustNew(400), "端末B", "admin-2"); err != nil {
+			t.Errorf("端末Bの返金: %v", err)
+		}
+	}
+	res, err := deps.ExecuteRefund(ctx, paymentID, money.MustNew(400), "端末A", "admin-1")
+	if err != nil {
+		t.Fatalf("端末Aの返金: %v", err)
+	}
+	if res.RefundedJPY != 400 || res.State != "partially_refunded" {
+		t.Fatalf("res=%+v", res)
+	}
+	if strings.Join(intsToStrings(stripe.seqs), ",") != "1,1" {
+		t.Fatalf("2つの返金が同じ連番でStripeを呼んでいない: %v", stripe.seqs)
+	}
+	q := sqlc.New(pool)
+	pay, err := q.GetPayment(ctx, paymentID)
+	if err != nil {
+		t.Fatalf("GetPayment: %v", err)
+	}
+	if pay.RefundedJpy != 400 {
+		t.Fatalf("返金累計が二重に加算された: %d", pay.RefundedJpy)
+	}
+	logs, err := q.ListAuditLogs(ctx, 10)
+	if err != nil {
+		t.Fatalf("audit: %v", err)
+	}
+	n := 0
+	for _, l := range logs {
+		if l.Action == "refund" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("返金の監査ログ=%d want 1", n)
+	}
+}
+
+func intsToStrings(xs []int) []string {
+	out := make([]string, len(xs))
+	for i, x := range xs {
+		out[i] = strconv.Itoa(x)
+	}
+	return out
+}
+
+// TestExecuteRefund_OverRemainingAfterPartialRefund 一部返金の後、残額を超える金額は全額以下でも超過として弾くことを検証する
+func TestExecuteRefund_OverRemainingAfterPartialRefund(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	paymentID, deps, _, _ := setupCapturedPayment(t, ctx, pool)
+	if _, err := deps.ExecuteRefund(ctx, paymentID, money.MustNew(400), "一部", "admin-1"); err != nil {
+		t.Fatalf("refund1: %v", err)
+	}
+	if _, err := deps.ExecuteRefund(ctx, paymentID, money.MustNew(601), "残額超え", "admin-1"); !errors.Is(err, admin.ErrExceedsAmount) {
+		t.Fatalf("err=%v want ErrExceedsAmount", err)
+	}
+	if _, err := deps.ExecuteRefund(ctx, paymentID, money.MustNew(600), "残額ちょうど", "admin-1"); err != nil {
+		t.Fatalf("残額ちょうどの返金: %v", err)
+	}
 }

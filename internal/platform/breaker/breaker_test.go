@@ -198,3 +198,85 @@ func TestConcurrent_NoRace(t *testing.T) {
 	wg.Wait()
 	_ = b.State()
 }
+
+func TestHalfOpen_ProbeIgnored_StaysHalfOpenAndFreesProbe(t *testing.T) {
+	t.Parallel()
+	clk := &fakeClock{now: time.Now()}
+	b := newBreaker(clk)
+	for range 3 {
+		p, _ := b.Allow()
+		p.Failure()
+	}
+	clk.Advance(time.Second)
+	p, err := b.Allow()
+	if err != nil {
+		t.Fatalf("Allow err=%v", err)
+	}
+	p.Ignore()
+	if b.State() != breaker.StateHalfOpen {
+		t.Fatalf("state=%s want half-open", b.State())
+	}
+	if _, err := b.Allow(); err != nil {
+		t.Fatalf("Ignoreの後に次の試行を許可しない: %v", err)
+	}
+}
+
+func TestClosed_Ignore_IsNotCountedAsSuccess(t *testing.T) {
+	t.Parallel()
+	clk := &fakeClock{now: time.Now()}
+	b := newBreaker(clk)
+	for range 2 {
+		p, _ := b.Allow()
+		p.Failure()
+	}
+	for range 3 {
+		p, _ := b.Allow()
+		p.Ignore()
+	}
+	p, _ := b.Allow()
+	p.Failure()
+	if b.State() != breaker.StateOpen {
+		t.Fatalf("Ignoreが成功として数えられ、失敗が窓から押し出された: state=%s", b.State())
+	}
+}
+
+func TestPermit_IgnoreThenReport_Ignored(t *testing.T) {
+	t.Parallel()
+	clk := &fakeClock{now: time.Now()}
+	b := breaker.New(breaker.Config{FailureWindow: 1, FailureThreshold: 1, OpenDuration: time.Second, HalfOpenMaxProbes: 1, Now: clk.Now})
+	p, _ := b.Allow()
+	p.Ignore()
+	p.Failure()
+	if b.State() != breaker.StateClosed {
+		t.Fatalf("Ignoreの後のFailureが記録された: state=%s", b.State())
+	}
+}
+
+func TestPermit_IgnoreOnNil_DoesNotPanic(t *testing.T) {
+	t.Parallel()
+	var p *breaker.Permit
+	p.Ignore()
+}
+
+// Closedで取った許可を、Half-Openへ移った後にIgnoreしても、試行の枠を増やさない
+func TestPermit_IgnoreFromClosedAfterHalfOpen_KeepsProbeLimit(t *testing.T) {
+	t.Parallel()
+	clk := &fakeClock{now: time.Now()}
+	b := newBreaker(clk)
+	inflight, _ := b.Allow()
+	for range 3 {
+		p, _ := b.Allow()
+		p.Failure()
+	}
+	clk.Advance(time.Second)
+	if b.State() != breaker.StateHalfOpen {
+		t.Fatalf("state=%s want half-open", b.State())
+	}
+	inflight.Ignore()
+	if _, err := b.Allow(); err != nil {
+		t.Fatalf("1つ目の試行: %v", err)
+	}
+	if _, err := b.Allow(); !errors.Is(err, breaker.ErrOpen) {
+		t.Fatalf("2つ目の試行を許した: %v", err)
+	}
+}
