@@ -129,10 +129,19 @@ test.describe("admin console", () => {
   });
 
   // セッションを消すので最後に置く
+  test("CSRFのCookieが切れた後の操作は、返金せずに再読み込みを促す", async () => {
+    await page.goto(`/admin/payments/${capturedID}`);
+    await page.context().clearCookies({ name: "kessai_csrf" });
+    await page.getByLabel("返金額（円）").fill("100");
+    await page.getByRole("button", { name: "返金する" }).click();
+    await page.locator("#refund-dialog").getByRole("button", { name: "実行する" }).click();
+    await expect(page.getByRole("alert")).toContainText("再読み込みしてから操作し直してください");
+    await expect(page.locator("dd", { hasText: "300円" })).toBeVisible();
+  });
+
   test("セッションが切れた後の操作は、ログイン画面へ移す", async () => {
     await page.goto(`/admin/payments/${capturedID}`);
-    // タブを一晩開いたままにすると、セッションとCSRFのCookieがどちらも切れている
-    await page.context().clearCookies();
+    await page.context().clearCookies({ name: "kessai_admin_sid" });
     await page.getByLabel("返金額（円）").fill("100");
     await page.getByRole("button", { name: "返金する" }).click();
     await page.locator("#refund-dialog").getByRole("button", { name: "実行する" }).click();

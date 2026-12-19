@@ -14,7 +14,7 @@ import (
 	"github.com/okamyuji/kessai/internal/platform/sqlc"
 )
 
-// EventLogPage イベントログ画面。SSEの通知を受けたadmin-events.jsが kessai:refresh を発火し、パネルが自分を取り直します。
+// EventLogPage イベントログ画面。SSEの通知を受けたadmin-events.jsが kessai:refresh を発火し、外側の要素がパネルを取り直します。
 func EventLogPage(br breaker.State, csrfToken string, webhooks []sqlc.WebhookEvent, outbox []sqlc.OutboxEvent) templ.Component {
 	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
 		templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context
