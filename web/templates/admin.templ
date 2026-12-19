@@ -46,14 +46,14 @@ templ AdminLayout(title string, br breaker.State, csrfToken string) {
 			<header class="border-b border-slate-200 bg-white">
 				<nav class="max-w-5xl mx-auto px-4 py-3 flex items-center gap-4 text-sm">
 					<span class="font-bold">kessai 管理</span>
-					<a href="/admin/" class="underline">決済一覧</a>
-					<a href="/admin/events" class="underline">イベントログ</a>
+					<a href="/admin/" class="text-slate-700 no-underline hover:text-emerald-700">決済一覧</a>
+					<a href="/admin/events" class="text-slate-700 no-underline hover:text-emerald-700">イベントログ</a>
 					<span id="breaker-badge" class="ml-auto">
 						@BreakerBadge(br)
 					</span>
 					<form method="POST" action="/admin/logout">
 						@CSRFInput(csrfToken)
-						<button type="submit" class="underline">ログアウト</button>
+						<button type="submit" class="rounded border border-slate-300 bg-white px-3 py-1 text-slate-700 hover:bg-slate-50">ログアウト</button>
 					</form>
 				</nav>
 			</header>
@@ -151,7 +151,7 @@ templ PaymentsTable(rows []sqlc.Payment, f PaymentFilterView) {
 			</tr>
 			for _, p := range rows {
 				<tr class="border-b border-slate-100">
-					<td class="px-4 py-2 font-mono text-xs"><a href={ templ.SafeURL("/admin/payments/" + p.ID) } class="underline">{ p.ID }</a></td>
+					<td class="px-4 py-2 font-mono text-xs"><a href={ templ.SafeURL("/admin/payments/" + p.ID) } class="text-emerald-700 underline">{ p.ID }</a></td>
 					<td class="px-4 py-2">{ string(p.State) }</td>
 					<td class="px-4 py-2 text-right">{ yen(p.AmountJpy) }</td>
 					<td class="px-4 py-2 text-right">{ yen(p.RefundedJpy) }</td>
@@ -165,10 +165,10 @@ templ PaymentsTable(rows []sqlc.Payment, f PaymentFilterView) {
 	</section>
 	<nav class="flex gap-4 mt-3 text-sm">
 		if f.Page > 1 {
-			<a href={ pageURL(f, f.Page-1) } hx-get={ string(pageURL(f, f.Page-1)) } hx-target="#payments-table" hx-push-url="true" class="underline">前へ</a>
+			<a href={ pageURL(f, f.Page-1) } hx-get={ string(pageURL(f, f.Page-1)) } hx-target="#payments-table" hx-push-url="true" class="text-emerald-700 underline">前へ</a>
 		}
 		if f.HasNext {
-			<a href={ pageURL(f, f.Page+1) } hx-get={ string(pageURL(f, f.Page+1)) } hx-target="#payments-table" hx-push-url="true" class="underline">次へ</a>
+			<a href={ pageURL(f, f.Page+1) } hx-get={ string(pageURL(f, f.Page+1)) } hx-target="#payments-table" hx-push-url="true" class="text-emerald-700 underline">次へ</a>
 		}
 	</nav>
 }
