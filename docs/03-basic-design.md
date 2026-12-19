@@ -97,7 +97,7 @@ Stripeサンドボックス（Webhook はStripe CLIでローカル転送）
 1. 購入者が最終確認画面（特商法6項目表示、FR-D2）で購入を確定します。
 2. API層が冪等性キーを発行し`idempotency_keys`へINSERTし、同一トランザクションで`payments`をcreatedでINSERTしてコミットします。一意制約違反なら保存済み応答（`response_snapshot`）を返して終了し、未確定（`response_snapshot`がNULL）なら「処理中」の409を返します（5章）。
 3. API層が同一リクエスト内でStripe PaymentIntent作成をCircuit Breaker経由・派生キー`{key}:create`付きで同期呼び出しし、得た`client_secret`を`response_snapshot`へ保存してブラウザへ返します。3DS確認（FR-A3）にはこの同期返却が必須です。タイムアウト時は同一派生キーで再送し、結果のみを取得します。
-4. Circuit Breakerがopenの場合は`psp-unavailable`（503、5章）を返し、購入者は後で再試行します。BreakerがclosedのままStripe呼び出しが失敗した場合は`internal`（500、再試行可）を返します。`payments`行はcreatedのまま残り、`checkout_expiry_minutes`経過でhousekeepingが失効させます。
+4. Circuit Breakerがopenの場合と、half_openで試行が走っている間は、Stripeを呼ばずに`psp-unavailable`（503、5章）を返し、購入者は後で再試行します。BreakerがclosedのままStripe呼び出しが失敗した場合は`internal`（500、再試行可）を返します。`payments`行はcreatedのまま残り、`checkout_expiry_minutes`経過でhousekeepingが失効させます。
 5. ブラウザはStripeのトークン化フォームで3DS認証を含む確認を完了します。
 6. 結果はWebhook（2.1.1の対応表）で受信し、状態遷移と台帳記帳をOutbox経由で行います。Webhook受信後の後続処理（状態遷移、台帳記帳、SSE配信）が非同期・リトライ可能な部分です。
 
@@ -138,7 +138,7 @@ JSON APIのエラーは`application/problem+json`で返します。type URIカ�
 | /problems/idempotency-in-progress | 409 | 同一冪等性キーの先行リクエストが処理中 | true |
 | /problems/invalid-transition | 409 | 遷移テーブルにない状態遷移の要求 | false |
 | /problems/refund-exceeds-amount | 422 | 返金累計が取引金額を超過 | false |
-| /problems/psp-unavailable | 503 | Circuit Breakerがopen | true |
+| /problems/psp-unavailable | 503 | Circuit Breakerがopen、またはhalf_openで試行中 | true |
 | /problems/validation | 400 | 入力検証エラー | false |
 | /problems/rate-limited | 429 | ログイン試行のレート制限超過 | true |
 | /problems/unauthorized | 401 | 未認証 | false |

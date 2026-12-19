@@ -82,7 +82,7 @@ func RefundExceedsAmount(detail string) *Problem {
 	return New(TypeRefundExceedsAmount, "返金累計が取引金額を超過", http.StatusUnprocessableEntity, detail).WithRetryable(false)
 }
 
-// PSPUnavailable Circuit BreakerがopenでStripeを呼ばなかった。Stripe呼び出し自体の失敗はInternalになる
+// PSPUnavailable Circuit Breakerがopen、またはhalf_openで試行中のためStripeを呼ばなかった。Stripe呼び出し自体の失敗はInternalになる
 func PSPUnavailable(detail string) *Problem {
 	return New(TypePSPUnavailable, "決済代行サービスが一時的に利用できない", http.StatusServiceUnavailable, detail).WithRetryable(true)
 }

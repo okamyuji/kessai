@@ -18,7 +18,7 @@ templ Layout(title string, publishableKey string) {
 			// Stripe.jsはStripeの指示どおりjs.stripe.comから直接読み込み、バンドルや自前ホストをしない（https://docs.stripe.com/js/including）。
 			// 同じURLのまま修正が配信され続けるので、内容のハッシュを固定するintegrityは付けない。
 			// v3は推奨から外れたがサポート継続と明記されている（https://docs.stripe.com/sdks/stripejs-versioning）。
-			// CSPでStripeの配信元以外のスクリプトを止める（middleware.go）。SAQ A r1のスクリプト攻撃対策の一部にあたる。
+			// CSPはスクリプトを自ドメイン（'self'）とStripeの配信元だけに許し、それ以外を止める（middleware.go）。SAQ A r1のスクリプト攻撃対策の一部にあたる。
 			<script src="https://js.stripe.com/v3/" defer></script>
 			<meta name="stripe-publishable-key" content={ publishableKey }/>
 		</head>
