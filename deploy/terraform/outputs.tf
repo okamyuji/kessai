@@ -8,6 +8,11 @@ output "alb_dns" {
   value       = aws_lb.app.dns_name
 }
 
+output "ecr_repository_name" {
+  description = "ECRリポジトリ名（destroyの前にイメージを消すときに使う）"
+  value       = aws_ecr_repository.app.name
+}
+
 output "ecr_repository_url" {
   description = "ECRリポジトリURL（docker push対象）"
   value       = aws_ecr_repository.app.repository_url

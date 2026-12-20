@@ -134,11 +134,18 @@ resource "aws_ecs_service" "app" {
     assign_public_ip = var.enable_budget_mode
   }
 
+  # 起動に失敗し続けるデプロイを止め、直前の完了したデプロイへ戻す。初回のデプロイは戻る先がないのでFAILEDで止まる
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+
   load_balancer {
     target_group_arn = aws_lb_target_group.app.arn
     container_name   = var.app_name
     container_port   = var.container_port
   }
 
-  depends_on = [aws_lb_listener_rule.from_cloudfront, aws_ecs_cluster_capacity_providers.main]
+  # 同じapplyでは秘密の値を先に更新する。新しいキーが無いまま起動に失敗し続けると、サーキットブレーカーが前のデプロイへ戻すため
+  depends_on = [aws_lb_listener_rule.from_cloudfront, aws_ecs_cluster_capacity_providers.main, aws_secretsmanager_secret_version.app]
 }

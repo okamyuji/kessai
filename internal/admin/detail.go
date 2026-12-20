@@ -45,6 +45,9 @@ func (d *Deps) loadDetail(ctx context.Context, p sqlc.Payment) (templates.Paymen
 	if detail.Ledger, err = d.Queries.ListLedgerByPayment(ctx, p.ID); err != nil {
 		return detail, fmt.Errorf("ledger: %w", err)
 	}
+	if detail.Refunds, err = d.Queries.ListRefundAttemptsByPayment(ctx, p.ID); err != nil {
+		return detail, fmt.Errorf("refund attempts: %w", err)
+	}
 	if detail.AuditLogs, err = d.Queries.ListAuditLogsBySubject(ctx, sqlc.ListAuditLogsBySubjectParams{
 		SubjectType: "payment", SubjectID: p.ID,
 	}); err != nil {

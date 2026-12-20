@@ -90,12 +90,15 @@ func main() {
 	}
 
 	c := core{lg: lg, q: q, sc: sc, uc: uc, store: store, br: br}
-	adminMux := newAdminMux(newAdminDeps(cfg, c), sseHub.Handler)
+	adminDeps := newAdminDeps(cfg, c)
+	adminMux := newAdminMux(adminDeps, sseHub.Handler)
 	handler := newPublicHandler(newCheckoutDeps(cfg, c, tokusho, webhookRecv, adminMux), []byte(cfg.SessionSigningKey))
 
 	// Outbox リレー・housekeeping を goroutine で起動
 	obxHandler := outboxhandler.New(q, uc, store, idgen.NewDefault(), lg)
+	obxHandler.Refunds = adminDeps
 	relay := outbox.New(pool, q, obxHandler.Handle, lg)
+	relay.Prepare = obxHandler.Prepare
 	// コミット後に通知する。コミット前だと、画面が取り直しても古い状態が見える
 	relay.AfterCommit = func() { sseHub.Publish("outbox.updated", "{}") }
 	hkRunner := housekeeping.New(q, &housekeeping.PoolAdapter{Pool: pool}, idgen.NewDefault(), lg,
@@ -132,6 +135,9 @@ func main() {
 	// 起動
 	shutdownCh := make(chan os.Signal, 1)
 	signal.Notify(shutdownCh, os.Interrupt, syscall.SIGTERM)
+	if cfg.WebhookSecretPending() {
+		lg.Warn("STRIPE_WEBHOOK_SECRETが例の値のままなので購入を受け付けない。Stripeに送信先を登録して署名シークレットを設定する")
+	}
 	lg.Info("listen", "addr", cfg.HTTPAddr)
 	if !serve(srv, lg, shutdownCh, bgCancel) {
 		os.Exit(1)
@@ -223,7 +229,7 @@ func newCheckoutDeps(cfg config.Config, c core, tokusho templates.TokushoSnapsho
 		Logger: c.lg, Queries: c.q, UseCase: c.uc, Stripe: c.sc, IDGen: idgen.NewDefault(),
 		PubKey: cfg.StripePublishableKey, StripeMock: cfg.StripeMockURL != "", Tokusho: tokusho,
 		WebhookHandler: webhook, AdminMux: adminMux,
-		ProxyHops: cfg.TrustedProxyHops,
+		ProxyHops: cfg.TrustedProxyHops, CheckoutClosed: cfg.WebhookSecretPending(),
 	}
 }
 

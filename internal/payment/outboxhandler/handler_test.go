@@ -3,6 +3,7 @@ package outboxhandler_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"log/slog"
@@ -65,6 +66,13 @@ func (*stubStripe) RetrievePaymentIntent(context.Context, string) (*stripeclient
 func (*stubStripe) CapturePaymentIntent(context.Context, stripeclient.CaptureRequest) (*stripeclient.Intent, error) {
 	return nil, nil
 }
+func (*stubStripe) ListRefunds(context.Context, string) ([]stripeclient.Refund, error) {
+	return nil, nil
+}
+func (*stubStripe) GetRefund(context.Context, string) (*stripeclient.Refund, error) {
+	return nil, nil
+}
+
 func (*stubStripe) Refund(context.Context, stripeclient.RefundRequest) (*stripeclient.Refund, error) {
 	return nil, nil
 }
@@ -177,6 +185,30 @@ func TestOutboxHandler_PaymentIntentSucceeded_TransitionAndLedger(t *testing.T) 
 	}
 }
 
+// 管理画面のキャプチャがStripeで成功した後にDBへの記録が失われると、決済はauthorizedのまま残る。
+// Stripeが送るpayment_intent.succeededで、キャプチャの遷移と台帳が記録されることを検証する
+func TestOutboxHandler_PaymentIntentSucceeded_RecordsCaptureLostAfterAdminCapture(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	q := sqlc.New(pool)
+	store := payment.NewPGStore(pool, q)
+	uc := payment.NewUseCase(store, &stubStripe{}, idgen.NewDefault(), "manual", time.Hour)
+	_, paymentID, pi := seedProductPayment(t, ctx, pool, 1000)
+	if _, err := pool.Exec(ctx, `UPDATE payments SET state = 'authorized' WHERE id = $1`, paymentID); err != nil {
+		t.Fatalf("authorized: %v", err)
+	}
+	whID, stripeEventID := insertWebhook(t, ctx, q, pi)
+	enqueueOutbox(t, ctx, q, whID, stripeEventID)
+	handler := outboxhandler.New(q, uc, store, idgen.NewDefault(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	relay := outbox.New(pool, q, handler.Handle, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	if n, err := relay.RunOnce(ctx); err != nil || n != 1 {
+		t.Fatalf("RunOnce n=%d err=%v", n, err)
+	}
+
+	assertCapturedWithLedger(t, ctx, q, paymentID)
+}
+
 func TestHandle_marks_webhook_event_processed_on_success(t *testing.T) {
 	pool := requirePG(t)
 	ctx := context.Background()
@@ -235,11 +267,16 @@ func insertWebhook(t *testing.T, ctx context.Context, q *sqlc.Queries, pi string
 
 func enqueueOutbox(t *testing.T, ctx context.Context, q *sqlc.Queries, whID, stripeEventID string) {
 	t.Helper()
+	enqueueOutboxType(t, ctx, q, whID, stripeEventID, "payment_intent.succeeded")
+}
+
+func enqueueOutboxType(t *testing.T, ctx context.Context, q *sqlc.Queries, whID, stripeEventID, eventType string) {
+	t.Helper()
 	obxPayload, _ := json.Marshal(map[string]string{
 		"webhook_event_id": whID, "stripe_event_id": stripeEventID,
 	})
 	if _, err := q.EnqueueOutboxEvent(ctx, sqlc.EnqueueOutboxEventParams{
-		ID: idgen.NewDefault().New(), EventType: "payment_intent.succeeded", Payload: obxPayload,
+		ID: idgen.NewDefault().New(), EventType: eventType, Payload: obxPayload,
 	}); err != nil {
 		t.Fatalf("enqueue: %v", err)
 	}
@@ -282,5 +319,129 @@ func assertWebhookProcessed(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 	}
 	if status != "processed" || !processedAtSet {
 		t.Fatalf("webhook status=%s processed_at set=%v want processed/true", status, processedAtSet)
+	}
+}
+
+// recordingSyncer 読んだ返金IDと反映した返金を記録する。読むときにOutboxの行がロックされていないかも調べる
+type recordingSyncer struct {
+	pool          *pgxpool.Pool
+	fetched       []string
+	applied       []string
+	fetchErr      error
+	lockedOnFetch bool
+	noRefund      bool
+}
+
+func (r *recordingSyncer) FetchRefund(ctx context.Context, id string) (*stripeclient.Refund, error) {
+	r.fetched = append(r.fetched, id)
+	if r.pool != nil {
+		tx, err := r.pool.Begin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, `SELECT id FROM outbox_events FOR UPDATE NOWAIT`); err != nil {
+			r.lockedOnFetch = true
+		}
+	}
+	if r.fetchErr != nil {
+		return nil, r.fetchErr
+	}
+	if r.noRefund {
+		return nil, nil
+	}
+	return &stripeclient.Refund{ID: id, Status: "failed"}, nil
+}
+
+func (r *recordingSyncer) ApplyRefund(_ context.Context, rf *stripeclient.Refund) error {
+	r.applied = append(r.applied, rf.ID)
+	return nil
+}
+
+func runRefundEvent(t *testing.T, eventType string, syncer *recordingSyncer) (*pgxpool.Pool, string, error) {
+	t.Helper()
+	pool := requirePG(t)
+	ctx := context.Background()
+	q := sqlc.New(pool)
+	store := payment.NewPGStore(pool, q)
+	uc := payment.NewUseCase(store, &stubStripe{}, idgen.NewDefault(), "manual", time.Hour)
+	whID := idgen.NewDefault().New()
+	stripeEventID := "evt_" + whID
+	stripePayload, _ := json.Marshal(map[string]any{
+		"id": stripeEventID, "type": eventType,
+		"data": map[string]any{"object": map[string]any{"id": "re_" + whID, "object": "refund", "status": "failed"}},
+	})
+	if _, err := q.TryInsertWebhookEvent(ctx, sqlc.TryInsertWebhookEventParams{
+		ID: whID, StripeEventID: stripeEventID, EventType: eventType, Payload: stripePayload,
+	}); err != nil {
+		t.Fatalf("wh: %v", err)
+	}
+	enqueueOutboxType(t, ctx, q, whID, stripeEventID, eventType)
+	handler := outboxhandler.New(q, uc, store, idgen.NewDefault(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if syncer != nil {
+		syncer.pool = pool
+		handler.Refunds = syncer
+	}
+	relay := outbox.New(pool, q, handler.Handle, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	relay.Prepare = handler.Prepare
+	_, err := relay.RunOnce(ctx)
+	return pool, whID, err
+}
+
+func TestHandle_reads_refund_from_stripe_before_locking_outbox_then_applies_it(t *testing.T) {
+	for _, typ := range []string{"refund.created", "refund.updated", "refund.failed"} {
+		t.Run(typ, func(t *testing.T) {
+			syncer := &recordingSyncer{}
+
+			pool, whID, err := runRefundEvent(t, typ, syncer)
+
+			if err != nil {
+				t.Fatalf("RunOnce: %v", err)
+			}
+			want := "re_" + whID
+			if len(syncer.fetched) != 1 || syncer.fetched[0] != want || len(syncer.applied) != 1 || syncer.applied[0] != want {
+				t.Fatalf("読んだ=%v 反映した=%v want [%s]", syncer.fetched, syncer.applied, want)
+			}
+			if syncer.lockedOnFetch {
+				t.Fatal("Stripeを読む間にOutboxの行がロックされていた")
+			}
+			assertWebhookProcessed(t, context.Background(), pool, whID)
+		})
+	}
+}
+
+func TestHandle_does_not_read_stripe_for_payment_intent_events_in_prepare(t *testing.T) {
+	syncer := &recordingSyncer{}
+	_, _, _ = runRefundEvent(t, "payment_intent.canceled", syncer)
+	if len(syncer.fetched) != 0 {
+		t.Fatalf("返金でないイベントでStripeを読んだ: %v", syncer.fetched)
+	}
+}
+
+func TestHandle_keeps_refund_event_for_retry_when_read_fails_or_syncer_is_unset(t *testing.T) {
+	for name, syncer := range map[string]*recordingSyncer{
+		"読み込みに失敗":   {fetchErr: errors.New("stripe down")},
+		"反映先なし":     nil,
+		"返金が返らなかった": {noRefund: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pool, whID, _ := runRefundEvent(t, "refund.failed", syncer)
+			assertWebhookNotProcessed(t, pool, whID)
+			if syncer != nil && len(syncer.applied) != 0 {
+				t.Fatalf("読めなかった返金を反映した: %v", syncer.applied)
+			}
+		})
+	}
+}
+
+func assertWebhookNotProcessed(t *testing.T, pool *pgxpool.Pool, whID string) {
+	t.Helper()
+
+	var status string
+	if err := pool.QueryRow(context.Background(), `SELECT status::text FROM webhook_events WHERE id = $1`, whID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status == "processed" {
+		t.Fatal("反映に失敗したのに処理済みにした")
 	}
 }

@@ -25,6 +25,10 @@ type Client interface {
 	// RetrievePaymentIntent 保存しないclient_secretを、表示のたびにStripeから取り直します
 	RetrievePaymentIntent(ctx context.Context, id string) (*Intent, error)
 	Refund(ctx context.Context, req RefundRequest) (*Refund, error)
+	// ListRefunds PaymentIntentの返金をすべてのページから読みます
+	ListRefunds(ctx context.Context, paymentIntentID string) ([]Refund, error)
+	// GetRefund 返金の今の状態を読みます。Webhookは順序が入れ替わるので、イベントの中身でなくこちらを使う
+	GetRefund(ctx context.Context, id string) (*Refund, error)
 }
 
 // CreateIntentRequest PaymentIntent作成に必要な情報
@@ -49,6 +53,8 @@ type RefundRequest struct {
 	Amount            money.JPY
 	RefundSeq         int
 	Reason            string
+	// AttemptID 返金の試行ID。メタデータで送り、結果が分からないときに返金一覧と照合する
+	AttemptID string
 }
 
 // Intent Stripe PaymentIntentの必要な情報だけを抜き出したビュー
@@ -65,7 +71,11 @@ type Refund struct {
 	Status          string
 	AmountJPY       int64
 	PaymentIntentID string
+	AttemptID       string
 }
+
+// attemptMetadataKey 返金の試行IDを入れるStripeのメタデータのキー
+const attemptMetadataKey = "kessai_refund_attempt_id"
 
 // ErrPSPUnavailable Circuit BreakerがopenでStripeを呼べない
 var ErrPSPUnavailable = errors.New("stripeclient: PSPが一時的に利用不能")
@@ -181,18 +191,78 @@ func (c *realClient) Refund(ctx context.Context, req RefundRequest) (*Refund, er
 		Amount:        &amount,
 		Reason:        stripeRefundReason(req.Reason),
 	}
+	if req.AttemptID != "" {
+		params.AddMetadata(attemptMetadataKey, req.AttemptID)
+	}
 	params.SetIdempotencyKey(derived)
 	rf, err := c.api.V1Refunds.Create(ctx, params)
 	report(permit, err)
 	if err != nil {
 		return nil, fmt.Errorf("stripeclient: Refund失敗: %w", withoutIntents(err))
 	}
-	return &Refund{
+	v := refundFromStripe(rf)
+	return &v, nil
+}
+
+func (c *realClient) ListRefunds(ctx context.Context, paymentIntentID string) ([]Refund, error) {
+	permit, err := c.br.Allow()
+	if err != nil {
+		return nil, ErrPSPUnavailable
+	}
+	var out []Refund
+	for rf, err := range c.api.V1Refunds.List(ctx, &stripe.RefundListParams{PaymentIntent: stripe.String(paymentIntentID)}).All(ctx) {
+		if err != nil {
+			report(permit, err)
+			return nil, fmt.Errorf("stripeclient: 返金一覧の取得失敗: %w", withoutIntents(err))
+		}
+		out = append(out, refundFromStripe(rf))
+	}
+	report(permit, nil)
+	return out, nil
+}
+
+func (c *realClient) GetRefund(ctx context.Context, id string) (*Refund, error) {
+	permit, err := c.br.Allow()
+	if err != nil {
+		return nil, ErrPSPUnavailable
+	}
+	rf, err := c.api.V1Refunds.Retrieve(ctx, id, nil)
+	report(permit, err)
+	if err != nil {
+		return nil, fmt.Errorf("stripeclient: 返金の取得失敗: %w", withoutIntents(err))
+	}
+	v := refundFromStripe(rf)
+	return &v, nil
+}
+
+func refundFromStripe(rf *stripe.Refund) Refund {
+	return Refund{
 		ID:              rf.ID,
 		Status:          string(rf.Status),
 		AmountJPY:       rf.Amount,
 		PaymentIntentID: piIDFrom(rf.PaymentIntent),
-	}, nil
+		AttemptID:       rf.Metadata[attemptMetadataKey],
+	}
+}
+
+// Rejected Stripeが返金を作らなかったと分かるエラーのときにtrueを返します。
+// ブレーカーが開いていて送らなかったときと、Stripeが4xxで断ったときです。
+// 409（同じキーの要求が処理中）、429（回数制限）、冪等キーの不一致は、stripe-goが再試行する前の送信や
+// 先に送った要求が成功している場合があるので含めません。
+// 5xx、通信の失敗、取り消しは、Stripeが処理したかどうか分からないので含めません。
+func Rejected(err error) bool {
+	if errors.Is(err, ErrPSPUnavailable) {
+		return true
+	}
+	var se *stripe.Error
+	if !errors.As(err, &se) || se.Type == stripe.ErrorTypeIdempotency {
+		return false
+	}
+	switch se.HTTPStatusCode {
+	case http.StatusConflict, http.StatusTooManyRequests:
+		return false
+	}
+	return se.HTTPStatusCode >= 400 && se.HTTPStatusCode < 500
 }
 
 // withoutIntents Stripeのエラーから、client_secretを含むPaymentIntentとSetupIntent、購入者の情報を含むPaymentMethodとSourceを外した写しを返します。

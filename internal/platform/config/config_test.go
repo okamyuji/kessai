@@ -238,3 +238,29 @@ func TestLoad_ErrorMessageListsMissingAndInvalidSeparately(t *testing.T) {
 		})
 	}
 }
+
+func TestWebhookSecretPending_TrueOnlyForTerraformExampleValue(t *testing.T) {
+	for _, c := range []struct {
+		secret string
+		want   bool
+	}{{"whsec_replace_me", true}, {"whsec_dummy", false}, {"whsec_live_value", false}} {
+		if got := (config.Config{StripeWebhookSecret: c.secret}).WebhookSecretPending(); got != c.want {
+			t.Errorf("%q: got %v want %v", c.secret, got, c.want)
+		}
+	}
+}
+
+// 同梱のTerraformの例の値を変えたら判定も合わせる。ずれると、送信先を登録する前の環境で購入を受け付けてしまう
+func TestWebhookSecretPending_MatchesTerraformExampleFile(t *testing.T) {
+	raw, err := os.ReadFile("../../../deploy/terraform/terraform.tfvars.example")
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	m := regexp.MustCompile(`(?m)^stripe_webhook_secret\s*=\s*"([^"]+)"`).FindSubmatch(raw)
+	if m == nil {
+		t.Fatal("tfvars.exampleにstripe_webhook_secretが無い")
+	}
+	if !(config.Config{StripeWebhookSecret: string(m[1])}).WebhookSecretPending() {
+		t.Fatalf("例の値 %q を未設定と判定しない", m[1])
+	}
+}

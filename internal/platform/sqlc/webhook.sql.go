@@ -48,9 +48,11 @@ const listWebhookEventsByPaymentIntent = `-- name: ListWebhookEventsByPaymentInt
 SELECT id, stripe_event_id, event_type, payload, status, received_at, processed_at
 FROM webhook_events
 WHERE payload->'data'->'object'->>'id' = $1::text
+   OR payload->'data'->'object'->>'payment_intent' = $1::text
 ORDER BY received_at ASC
 `
 
+// PaymentIntentのイベントはobject.id、返金のイベントはobject.payment_intentにPaymentIntent IDが入る
 func (q *Queries) ListWebhookEventsByPaymentIntent(ctx context.Context, paymentIntentID string) ([]WebhookEvent, error) {
 	rows, err := q.db.Query(ctx, listWebhookEventsByPaymentIntent, paymentIntentID)
 	if err != nil {

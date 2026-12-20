@@ -233,6 +233,61 @@ func (e PaymentState) Valid() bool {
 	return false
 }
 
+type RefundAttemptStatus string
+
+const (
+	RefundAttemptStatusReserved   RefundAttemptStatus = "reserved"
+	RefundAttemptStatusProcessing RefundAttemptStatus = "processing"
+	RefundAttemptStatusSucceeded  RefundAttemptStatus = "succeeded"
+	RefundAttemptStatusFailed     RefundAttemptStatus = "failed"
+)
+
+func (e *RefundAttemptStatus) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = RefundAttemptStatus(s)
+	case string:
+		*e = RefundAttemptStatus(s)
+	default:
+		return fmt.Errorf("unsupported scan type for RefundAttemptStatus: %T", src)
+	}
+	return nil
+}
+
+type NullRefundAttemptStatus struct {
+	RefundAttemptStatus RefundAttemptStatus
+	Valid               bool // Valid is true if RefundAttemptStatus is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullRefundAttemptStatus) Scan(value interface{}) error {
+	if value == nil {
+		ns.RefundAttemptStatus, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.RefundAttemptStatus.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullRefundAttemptStatus) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.RefundAttemptStatus), nil
+}
+
+func (e RefundAttemptStatus) Valid() bool {
+	switch e {
+	case RefundAttemptStatusReserved,
+		RefundAttemptStatusProcessing,
+		RefundAttemptStatusSucceeded,
+		RefundAttemptStatusFailed:
+		return true
+	}
+	return false
+}
+
 type WebhookStatus string
 
 const (
@@ -368,6 +423,20 @@ type Product struct {
 	PriceJpy        int64
 	TokushoSnapshot []byte
 	CreatedAt       pgtype.Timestamptz
+}
+
+type RefundAttempt struct {
+	ID             string
+	PaymentID      string
+	Seq            int32
+	AmountJpy      int64
+	Reason         string
+	Actor          string
+	Status         RefundAttemptStatus
+	StripeRefundID *string
+	StripeStatus   *string
+	CreatedAt      pgtype.Timestamptz
+	UpdatedAt      pgtype.Timestamptz
 }
 
 type WebhookEvent struct {

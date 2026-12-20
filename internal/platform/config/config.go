@@ -40,6 +40,14 @@ var exampleSessionSigningKeys = []string{
 // .env.example に載せた初期管理者パスワード。このまま起動すると、誰でも知っているパスワードの管理者が作られる
 const exampleAdminInitialPassword = "please-change-me"
 
+// terraformWebhookPlaceholder 同梱のTerraformの例の値。Stripeに送信先を登録する前の環境はこの値で起動する
+const terraformWebhookPlaceholder = "whsec_replace_me"
+
+// WebhookSecretPending 署名シークレットが例の値のままか。この間はWebhookを検証できないので購入を受け付けない
+func (c Config) WebhookSecretPending() bool {
+	return c.StripeWebhookSecret == terraformWebhookPlaceholder
+}
+
 // Load 環境変数から設定を読み込み、必須項目の欠落や不正値をまとめて返します。
 // 値そのものはエラーに含めません。
 func Load() (Config, error) {

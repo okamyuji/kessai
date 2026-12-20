@@ -18,5 +18,7 @@ LIMIT $1;
 -- name: ListWebhookEventsByPaymentIntent :many
 SELECT id, stripe_event_id, event_type, payload, status, received_at, processed_at
 FROM webhook_events
+-- PaymentIntentのイベントはobject.id、返金のイベントはobject.payment_intentにPaymentIntent IDが入る
 WHERE payload->'data'->'object'->>'id' = sqlc.arg('payment_intent_id')::text
+   OR payload->'data'->'object'->>'payment_intent' = sqlc.arg('payment_intent_id')::text
 ORDER BY received_at ASC;

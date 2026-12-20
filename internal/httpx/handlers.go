@@ -31,6 +31,9 @@ type CheckoutDeps struct {
 	PubKey     string
 	StripeMock bool
 	Tokusho    templates.TokushoSnapshot
+	// CheckoutClosed trueなら購入を始めない。Webhookの署名シークレットが例の値のままの間は、
+	// Stripeからの通知を検証できず承認を記録できないので、購入を受け付けない
+	CheckoutClosed bool
 	// WebhookHandler Stripe Webhook 受信用のハンドラ（未指定なら404）
 	WebhookHandler http.Handler
 	// AdminMux 管理画面用サブルータ（未指定なら/admin配下は404）
@@ -118,6 +121,10 @@ var idempotencyKeyRe = regexp.MustCompile(`^[0-9A-HJKMNP-TV-Z]{26}$`)
 // checkoutSubmitHandler POST /checkout: フォームの冪等性キーでPaymentIntent作成→/pay/:idへ302
 func checkoutSubmitHandler(deps CheckoutDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if deps.CheckoutClosed {
+			problem.CheckoutUnavailable("ただいま購入を受け付けていません").Write(w, deps.Logger)
+			return
+		}
 		if err := r.ParseForm(); err != nil {
 			problem.Validation("フォーム解析失敗").Write(w, deps.Logger)
 			return

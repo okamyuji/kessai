@@ -22,15 +22,20 @@ type Querier interface {
 	GetAdminUserByEmail(ctx context.Context, email string) (AdminUser, error)
 	GetIdempotency(ctx context.Context, key string) (IdempotencyKey, error)
 	GetIdempotencyByPaymentID(ctx context.Context, paymentID *string) (IdempotencyKey, error)
+	// in_flightは、送信前の試行が作成から待ち時間たっておらず、Stripeへの送信がまだ続いている可能性があることを表す
+	// 送信中の可能性がある試行を先に返し、新しい返金を止める
+	GetOpenRefundAttempt(ctx context.Context, arg GetOpenRefundAttemptParams) (GetOpenRefundAttemptRow, error)
 	GetPayment(ctx context.Context, id string) (Payment, error)
 	GetPaymentForUpdate(ctx context.Context, id string) (Payment, error)
 	GetProduct(ctx context.Context, id string) (Product, error)
+	GetRefundAttempt(ctx context.Context, id string) (GetRefundAttemptRow, error)
 	// 返金累計と返金の件数を1つの文で読み、同じスナップショットに揃える
 	GetRefundState(ctx context.Context, id string) (GetRefundStateRow, error)
 	InsertAuditLog(ctx context.Context, arg InsertAuditLogParams) error
 	// transfer_id + side の複合UNIQUE制約により、Outboxリトライ再実行では二重記帳を防ぐ
 	InsertLedgerEntry(ctx context.Context, arg InsertLedgerEntryParams) (int64, error)
 	InsertPaymentTransition(ctx context.Context, arg InsertPaymentTransitionParams) error
+	InsertRefundAttempt(ctx context.Context, arg InsertRefundAttemptParams) error
 	ListAuditLogs(ctx context.Context, limit int32) ([]AuditLog, error)
 	ListAuditLogsBySubject(ctx context.Context, arg ListAuditLogsBySubjectParams) ([]AuditLog, error)
 	ListLedgerByPayment(ctx context.Context, paymentID string) ([]LedgerEntry, error)
@@ -40,13 +45,23 @@ type Querier interface {
 	// 期間は [created_from, created_to) の半開区間。NULLの条件は絞り込まない。
 	ListPaymentsFiltered(ctx context.Context, arg ListPaymentsFilteredParams) ([]Payment, error)
 	ListProducts(ctx context.Context, limit int32) ([]Product, error)
+	ListRefundAttemptsByPayment(ctx context.Context, paymentID string) ([]ListRefundAttemptsByPaymentRow, error)
 	ListWebhookEvents(ctx context.Context, limit int32) ([]WebhookEvent, error)
+	// PaymentIntentのイベントはobject.id、返金のイベントはobject.payment_intentにPaymentIntent IDが入る
 	ListWebhookEventsByPaymentIntent(ctx context.Context, paymentIntentID string) ([]WebhookEvent, error)
+	LockPaymentForRefund(ctx context.Context, id string) (LockPaymentForRefundRow, error)
+	LockRefundAttempt(ctx context.Context, id string) (LockRefundAttemptRow, error)
 	MarkOutboxDone(ctx context.Context, id string) error
 	// Webhook由来のイベントなら、対応するwebhook_eventsも同じ文でfailedにする。
 	MarkOutboxFailed(ctx context.Context, arg MarkOutboxFailedParams) error
 	MarkOutboxProcessing(ctx context.Context, id string) error
 	MarkWebhookProcessed(ctx context.Context, id string) error
+	// 失敗した試行も数えるので、同じ連番（同じ冪等キー）を別の試行に使わない
+	NextRefundSeq(ctx context.Context, paymentID string) (int32, error)
+	// 返金の記帳は返金勘定の借方、取り消しは貸方に1行ずつ書くので、行数で台帳の連番を決める
+	NextRefundTransferSeqs(ctx context.Context, paymentID string) (NextRefundTransferSeqsRow, error)
+	// トランザクションの外で準備するために読む。ロックしないので、ほかのワーカーが処理中のイベントも返る
+	PeekPendingOutbox(ctx context.Context, limit int32) ([]PeekPendingOutboxRow, error)
 	RescheduleOutbox(ctx context.Context, arg RescheduleOutboxParams) error
 	SetIdempotencyResponse(ctx context.Context, arg SetIdempotencyResponseParams) error
 	SetStripePaymentIntent(ctx context.Context, arg SetStripePaymentIntentParams) error
@@ -57,6 +72,7 @@ type Querier interface {
 	// client_secretはStripeが保存しないよう求めているので、payloadから外して保存する
 	TryInsertWebhookEvent(ctx context.Context, arg TryInsertWebhookEventParams) (WebhookEvent, error)
 	UpdatePaymentState(ctx context.Context, arg UpdatePaymentStateParams) (Payment, error)
+	UpdateRefundAttempt(ctx context.Context, arg UpdateRefundAttemptParams) error
 	UpsertProduct(ctx context.Context, arg UpsertProductParams) error
 }
 

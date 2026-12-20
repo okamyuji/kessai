@@ -12,6 +12,14 @@ ORDER BY next_attempt_at ASC
 LIMIT $1
 FOR UPDATE SKIP LOCKED;
 
+-- name: PeekPendingOutbox :many
+-- トランザクションの外で準備するために読む。ロックしないので、ほかのワーカーが処理中のイベントも返る
+SELECT id, event_type, payload
+FROM outbox_events
+WHERE status = 'pending' AND next_attempt_at <= now()
+ORDER BY next_attempt_at ASC
+LIMIT $1;
+
 -- name: MarkOutboxProcessing :exec
 UPDATE outbox_events SET status = 'processing' WHERE id = $1;
 

@@ -7,7 +7,9 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/a-h/templ"
 	"github.com/jackc/pgx/v5"
@@ -247,6 +249,11 @@ func (d *Deps) Refund(w http.ResponseWriter, r *http.Request) {
 	}
 	amt, _ := money.New(amount64)
 	reason := r.PostForm.Get("reason")
+	// PostgreSQLのTEXTはNULもUTF-8として不正なバイトも保存できない
+	if !utf8.ValidString(reason) || strings.ContainsRune(reason, 0) {
+		problem.Validation("返金理由に使えない文字が含まれている").Write(w, d.Logger)
+		return
+	}
 	adminID := UserIDFromContext(r.Context())
 	// 応答を受け取れずに送り直した返金が、次の連番で二重に確定しないよう、画面を開いた時点の累計と比べる
 	res, err := d.executeRefund(r.Context(), paymentID, &shown, amt, reason, adminID)
@@ -372,6 +379,8 @@ type RefundResult struct {
 	State       string `json:"state"`
 	RefundedJPY int64  `json:"refunded_jpy"`
 	StripeRef   string `json:"stripe_refund_id"`
+	// Processing Stripeが返金を受け付けて処理中。成功するまで記帳しない
+	Processing bool `json:"processing"`
 }
 
 // ErrExceedsAmount 返金累計が取引金額を超過
@@ -380,116 +389,23 @@ var ErrExceedsAmount = errors.New("admin: refund超過")
 // ErrRefundedChanged 画面を開いた後に返金累計が変わった
 var ErrRefundedChanged = errors.New("admin: 画面表示後に返金累計が変わった")
 
+// ErrRefundInProgress 同じ決済の返金の試行がまだStripeへ送信中の可能性がある
+var ErrRefundInProgress = errors.New("admin: 同じ決済の返金を処理中")
+
+// ErrRefundProcessing 同じ決済の返金をStripeが処理中で、まだ成功も失敗もしていない
+var ErrRefundProcessing = errors.New("admin: 同じ決済の返金をStripeが処理中")
+
+// ErrRefundOutcomeUnknown Stripeが返金を作ったかどうか分からない。試行は処理中のまま残り、待ち時間の後の操作で照合する
+var ErrRefundOutcomeUnknown = errors.New("admin: Stripeの返金の結果が分からない")
+
+// ErrRefundFailedAtStripe Stripeが返金をfailedかcanceledにした
+var ErrRefundFailedAtStripe = errors.New("admin: Stripeが返金を失敗にした")
+
+// ErrRefundNotRecorded Stripeから返金の応答を受けた後に、DBへの記録に失敗した
+var ErrRefundNotRecorded = errors.New("admin: Stripeの返金をDBへ記録できない")
+
 // ErrPaymentNotFound 決済見つからず
 var ErrPaymentNotFound = errors.New("admin: payment not found")
-
-// ExecuteRefund 業務ロジック本体。テストからも直接呼べる。
-// 手順: (1) 取引取得と超過検証、(2) StripeへRefund、(3) ledger記帳+refunded_jpy加算+
-// 遷移テーブル駆動のstate更新と履歴+監査ログ、を同一トランザクションで反映。
-func (d *Deps) ExecuteRefund(ctx context.Context, paymentID string, amount money.JPY, reason, adminID string) (*RefundResult, error) {
-	return d.executeRefund(ctx, paymentID, nil, amount, reason, adminID)
-}
-
-// executeRefund shownがnilでなければ、返金累計がshownと異なるときにErrRefundedChangedを返します。
-func (d *Deps) executeRefund(ctx context.Context, paymentID string, shown *int64, amount money.JPY, reason, adminID string) (*RefundResult, error) {
-	pay, err := d.Queries.GetPayment(ctx, paymentID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrPaymentNotFound
-		}
-		return nil, err
-	}
-	if pay.StripePaymentIntentID == nil {
-		return nil, errors.New("admin: PaymentIntent未設定")
-	}
-	// 累計と連番は1つの文で読む。別々に読むと、その合間に先行の返金が確定したとき、
-	// 照合を通った後で次の連番になり、Stripeで別の返金になる。
-	// 連番は台帳の返金行数から導くので、Stripe成功後にDB反映が失敗しても再実行は同じ派生キーで送る。
-	st, err := d.Queries.GetRefundState(ctx, paymentID)
-	if err != nil {
-		return nil, err
-	}
-	if shown != nil && st.RefundedJpy != *shown {
-		return nil, ErrRefundedChanged
-	}
-	if amount.Int64() > pay.AmountJpy-st.RefundedJpy {
-		return nil, ErrExceedsAmount
-	}
-	refundSeq := int(st.RefundCount) + 1
-	// Stripeへ送った後にブラウザが切れても、Stripeの応答を受けてDBへ記録し終えるまで続ける。
-	// 待ち時間の上限はstripe-goに任せる（1回80秒のHTTPタイムアウトで、通信の失敗や5xxなどを既定で2回まで再試行する）
-	ctx = context.WithoutCancel(ctx)
-	rf, err := d.Stripe.Refund(ctx, stripeclient.RefundRequest{
-		IdempotencyMaster: paymentID,
-		PaymentIntentID:   *pay.StripePaymentIntentID,
-		Amount:            amount,
-		RefundSeq:         refundSeq,
-		Reason:            reason,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return d.applyRefundTx(ctx, paymentID, adminID, reason, amount, refundSeq, rf.ID)
-}
-
-// applyRefundTx 返金のDB反映。台帳記帳・refunded_jpy加算・状態遷移・監査ログを同一トランザクションで行う
-func (d *Deps) applyRefundTx(ctx context.Context, paymentID, adminID, reason string, amount money.JPY, refundSeq int, stripeRefundID string) (*RefundResult, error) {
-	tx, err := d.Store.StartTx(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	qTx := tx.Queries()
-	// 台帳を先に書く。同じ連番の返金が重なってStripeが同じ返金を返したとき、
-	// 後のトランザクションは一意制約で0行になるので、加算と監査ログを飛ばす
-	transfer, err := ledger.BuildRefundTransfer(paymentID, refundSeq, amount)
-	if err != nil {
-		return nil, err
-	}
-	inserted, err := d.writeTransfer(ctx, qTx, transfer)
-	if err != nil {
-		return nil, err
-	}
-	if !inserted {
-		_ = tx.Rollback(ctx)
-		pay, err := d.Queries.GetPayment(ctx, paymentID)
-		if err != nil {
-			return nil, err
-		}
-		return &RefundResult{PaymentID: paymentID, State: string(pay.State), RefundedJPY: pay.RefundedJpy, StripeRef: stripeRefundID}, nil
-	}
-	// 返金累計を更新
-	upd, err := qTx.AddRefundedAmount(ctx, sqlc.AddRefundedAmountParams{ID: paymentID, RefundedJpy: amount.Int64()})
-	if err != nil {
-		return nil, err
-	}
-	// 状態遷移: 累計=全額 → RefundFull、それ以外 → RefundPartial
-	event := statemachine.EventRefundPartial
-	if upd.RefundedJpy == upd.AmountJpy {
-		event = statemachine.EventRefundFull
-	}
-	next, err := d.UseCase.ApplyEvent(ctx, tx, paymentID, adminID, event)
-	if err != nil {
-		return nil, err
-	}
-	// 監査ログ
-	detail, _ := json.Marshal(map[string]any{
-		"amount_jpy": amount.Int64(), "reason": reason, "stripe_refund_id": stripeRefundID,
-	})
-	if err := qTx.InsertAuditLog(ctx, sqlc.InsertAuditLogParams{
-		ID: d.IDs.New(), Actor: adminID, Action: "refund",
-		SubjectType: "payment", SubjectID: paymentID, Detail: detail,
-	}); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
-	}
-	return &RefundResult{
-		PaymentID: paymentID, State: string(next),
-		RefundedJPY: upd.RefundedJpy, StripeRef: stripeRefundID,
-	}, nil
-}
 
 // writeTransfer 借方と貸方を書きます。戻り値は、同じtransfer_idがまだ無く借方を書けたときにtrueです。
 func (d *Deps) writeTransfer(ctx context.Context, qTx *sqlc.Queries, transfer ledger.Transfer) (bool, error) {
@@ -525,12 +441,26 @@ func (d *Deps) translateRefundError(w http.ResponseWriter, err error) {
 		problem.RefundExceedsAmount("返金額が残額を超える").Write(w, d.Logger)
 	case errors.Is(err, ErrRefundedChanged):
 		problem.InvalidTransition("画面を開いた後に返金累計が変わりました。画面を開き直してから操作し直してください").Write(w, d.Logger)
+	case errors.Is(err, ErrRefundInProgress):
+		problem.IdempotencyInProgress("同じ決済の返金を送信中です。10分ほど後に、もう一度返金を送ってください").Write(w, d.Logger)
+	case errors.Is(err, ErrRefundProcessing):
+		problem.IdempotencyInProgress("同じ決済の返金をStripeが処理中です。二重の返金を防ぐため、成功か失敗が決まるまで次の返金は受け付けません（残高不足の保留では最長45日かかります）。決済詳細の返金の試行の欄で状態を確かめてください").Write(w, d.Logger)
+	case errors.Is(err, ErrRefundOutcomeUnknown):
+		problem.Internal("Stripeの返金の結果を確かめられませんでした。10分ほど後に、もう一度返金を送るとStripeの結果と照合して確定します（二重には返金しません）").Write(w, d.Logger)
+	case errors.Is(err, ErrRefundNotRecorded):
+		d.Logger.Error("Stripeの返金をDBへ記録できない", "err", err)
+		problem.Internal("Stripeには返金がある可能性がありますが、記録に失敗しました。10分ほど後に、もう一度返金を送るとStripeの結果と照合して確定します（二重には返金しません）").Write(w, d.Logger)
+	case errors.Is(err, ErrRefundFailedAtStripe):
+		problem.PSPRejected("Stripeが返金を失敗にしました。返金はされていません。理由はStripeのダッシュボードで確かめてください").Write(w, d.Logger)
 	case errors.Is(err, ErrNotCapturable):
 		problem.InvalidTransition("この状態の決済はキャプチャできない").Write(w, d.Logger)
 	case errors.Is(err, statemachine.ErrInvalidTransition):
 		problem.InvalidTransition("現在の状態ではこの操作はできない").Write(w, d.Logger)
 	case errors.Is(err, stripeclient.ErrPSPUnavailable):
 		problem.PSPUnavailable(pspUnavailableDetail).Write(w, d.Logger)
+	case stripeclient.Rejected(err):
+		d.Logger.Warn("Stripeが操作を断った", "err", err)
+		problem.PSPRejected("Stripeが操作を受け付けませんでした。理由はStripeのダッシュボードで確かめてください").Write(w, d.Logger)
 	default:
 		d.Logger.Error("refund失敗", "err", err)
 		problem.Internal("内部エラー").Write(w, d.Logger)

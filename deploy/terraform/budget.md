@@ -29,12 +29,9 @@ enable_budget_mode = true
 
 ## 使わない時間帯の停止
 
-Terraform を残したまま以下で費用を最小化できます。コマンドは `service_name` と `db_identifier` の出力を読むので、それより前の設定で作った環境では先に `terraform apply` で出力を足してください。
+Terraform を残したまま以下で費用を最小化できます。コマンドは `deploy/terraform` で実行します（`terraform output` がこのディレクトリの state を読むため）。
 
 ```bash
-# terraform output が state を読めるよう、リポジトリのルートから移る
-cd deploy/terraform
-
 # ECSタスク数を0にする（Fargate料金停止）
 aws ecs update-service --cluster $(terraform output -raw cluster_name) --service $(terraform output -raw service_name) --desired-count 0
 
@@ -42,4 +39,13 @@ aws ecs update-service --cluster $(terraform output -raw cluster_name) --service
 aws rds stop-db-instance --db-instance-identifier $(terraform output -raw db_identifier)
 ```
 
-完全撤退は `terraform destroy` で全リソース削除、次回は `terraform apply` で数分で復元できます。
+再開するときは、RDSを起動して使える状態になるのを待ってから、ECSタスク数を1に戻します。
+
+```bash
+aws rds start-db-instance --db-instance-identifier $(terraform output -raw db_identifier)
+aws rds wait db-instance-available --db-instance-identifier $(terraform output -raw db_identifier)
+aws ecs update-service --cluster $(terraform output -raw cluster_name) --service $(terraform output -raw service_name) --desired-count 1
+aws ecs wait services-stable --cluster $(terraform output -raw cluster_name) --services $(terraform output -raw service_name)
+```
+
+完全に撤退するときは、[README の撤退の手順](README.md#撤退)のとおり先にECRのイメージを消してから `terraform destroy` を実行します。RDSは最終スナップショットを取らずに消える設定（`skip_final_snapshot = true`）なので、DBのデータは残りません。次に `terraform apply` すると空のDBで作り直され、起動時にマイグレーションが当たります。

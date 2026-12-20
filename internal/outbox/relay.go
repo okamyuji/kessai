@@ -39,6 +39,26 @@ type Relay struct {
 	Backoff func(retryCount int) time.Duration
 	// AfterCommit イベントの状態を変えたバッチのコミット後に呼ばれます。nilなら呼びません。
 	AfterCommit func()
+	// Prepare バッチのトランザクションを開く前に、イベントごとに外部の読み込み（Stripeなど）を済ませます。
+	// 結果はHandlerの中でPreparedで受け取ります。nilなら呼びません。設定したときは、準備していないイベント
+	// （準備の後に届いたもの）を処理せずに次のバッチへ回します。
+	Prepare func(ctx context.Context, evt sqlc.PeekPendingOutboxRow) (any, error)
+}
+
+type preparedKey struct{}
+
+type preparedResult struct {
+	value any
+	err   error
+}
+
+// Prepared Relay.Prepareの結果を返します。準備に失敗していればそのエラーを返します
+func Prepared(ctx context.Context) (any, error) {
+	res, ok := ctx.Value(preparedKey{}).(preparedResult)
+	if !ok {
+		return nil, errors.New("outbox: 準備の結果がない")
+	}
+	return res.value, res.err
 }
 
 // DefaultBackoff 03-basic-designの規定: 2^(retry_count-1)分 (1,2,4,8,16)。
@@ -65,6 +85,10 @@ func New(pool Pool, q *sqlc.Queries, h Handler, logger *slog.Logger) *Relay {
 // RunOnce 1バッチ分のイベントを処理して結果件数を返します。
 // 呼び出し側で time.Tickerと組み合わせて定周期呼び出しにします。
 func (r *Relay) RunOnce(ctx context.Context) (int, error) {
+	prepared, err := r.prepare(ctx)
+	if err != nil {
+		return 0, err
+	}
 	tx, err := r.Pool.Begin(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("outbox: Begin: %w", err)
@@ -72,14 +96,7 @@ func (r *Relay) RunOnce(ctx context.Context) (int, error) {
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	qTx := r.Queries.WithTx(tx)
-	batch := r.Batch
-	if batch <= 0 {
-		batch = 10
-	}
-	if batch > 1000 {
-		batch = 1000
-	}
-	events, err := qTx.FetchPendingOutbox(ctx, batch)
+	events, err := qTx.FetchPendingOutbox(ctx, r.batchSize())
 	if err != nil {
 		return 0, fmt.Errorf("outbox: Fetch: %w", err)
 	}
@@ -88,7 +105,15 @@ func (r *Relay) RunOnce(ctx context.Context) (int, error) {
 	}
 	processed := 0
 	for _, evt := range events {
-		if err := r.handleOne(ctx, tx, qTx, evt); err != nil {
+		evtCtx := ctx
+		if prepared != nil {
+			res, ok := prepared[evt.ID]
+			if !ok {
+				continue
+			}
+			evtCtx = context.WithValue(ctx, preparedKey{}, res)
+		}
+		if err := r.handleOne(evtCtx, tx, qTx, evt); err != nil {
 			r.Logger.Error("outbox: handle失敗", "id", evt.ID, "err", err)
 			// 個別イベントの失敗ではバッチ全体は落とさない（既に個別に再スケジュール済み）
 		} else {
@@ -102,6 +127,30 @@ func (r *Relay) RunOnce(ctx context.Context) (int, error) {
 		r.AfterCommit()
 	}
 	return processed, nil
+}
+
+func (r *Relay) batchSize() int32 {
+	if r.Batch <= 0 {
+		return 10
+	}
+	return min(r.Batch, 1000)
+}
+
+// prepare トランザクションの外でPrepareを呼び、イベントIDごとの結果を返します。Prepareがnilならnilです
+func (r *Relay) prepare(ctx context.Context) (map[string]preparedResult, error) {
+	if r.Prepare == nil {
+		return nil, nil
+	}
+	events, err := r.Queries.PeekPendingOutbox(ctx, r.batchSize())
+	if err != nil {
+		return nil, fmt.Errorf("outbox: Peek: %w", err)
+	}
+	prepared := make(map[string]preparedResult, len(events))
+	for _, evt := range events {
+		v, err := r.Prepare(ctx, evt)
+		prepared[evt.ID] = preparedResult{value: v, err: err}
+	}
+	return prepared, nil
 }
 
 // handleOne 1イベント分の処理。Handlerの成否で done / reschedule / failed を分岐します。

@@ -86,6 +86,14 @@ func (s *stubStripe) CreatePaymentIntent(_ context.Context, req stripeclient.Cre
 func (s *stubStripe) CapturePaymentIntent(context.Context, stripeclient.CaptureRequest) (*stripeclient.Intent, error) {
 	return nil, nil
 }
+func (*stubStripe) ListRefunds(context.Context, string) ([]stripeclient.Refund, error) {
+	return nil, nil
+}
+
+func (*stubStripe) GetRefund(context.Context, string) (*stripeclient.Refund, error) {
+	return nil, nil
+}
+
 func (s *stubStripe) Refund(context.Context, stripeclient.RefundRequest) (*stripeclient.Refund, error) {
 	return nil, nil
 }
@@ -651,5 +659,41 @@ func TestPSPRoutes_RateLimitKeyHonorsProxyHops(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusTooManyRequests || strings.Join(lim.keys, ",") != "198.51.100.7" {
 		t.Fatalf("status=%d 鍵=%v", resp.StatusCode, lim.keys)
+	}
+}
+
+// TestPostCheckout_ClosedUntilWebhookSecretIsSet 署名シークレットが例の値のままの間は、Webhookを受けられないので購入を始めない
+func TestPostCheckout_ClosedUntilWebhookSecretIsSet(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	productID := seedProduct(t, ctx, pool)
+	srv, _ := newServer(t, pool, func(d *httpx.CheckoutDeps) { d.CheckoutClosed = true })
+	c := newClient(t)
+	getResp, err := c.Get(srv.URL + "/")
+	if err != nil {
+		t.Fatalf("GET /: %v", err)
+	}
+	defer func() { _ = getResp.Body.Close() }()
+	body, _ := io.ReadAll(getResp.Body)
+	form := url.Values{
+		"product_id": {productID}, "idempotency_key": {extractIdempotencyKey(string(body))},
+		httpxproto.CSRFFormField: {extractCSRFToken(string(body))},
+	}
+	req, _ := http.NewRequest("POST", srv.URL+"/checkout", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	resp, err := c.Do(req)
+
+	if err != nil {
+		t.Fatalf("POST: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	got, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(got), "/problems/checkout-unavailable") {
+		t.Fatalf("status=%d body=%s", resp.StatusCode, got)
+	}
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM payments`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("決済が作られた: n=%d err=%v", n, err)
 	}
 }

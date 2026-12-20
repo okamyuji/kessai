@@ -1,6 +1,7 @@
 -- 管理画面のE2E用データ。何度でも流せるよう、同じIDの行を消してから入れ直す。
 -- stripe_payment_intent_id は stripe-mock が受け付ける形式（pi_ で始まる文字列）にする。
 BEGIN;
+DELETE FROM refund_attempts WHERE payment_id IN ('01E2EPAYMENTCAPTURED000000', '01E2EPAYMENTAUTHORIZED0000');
 DELETE FROM ledger_entries WHERE payment_id IN ('01E2EPAYMENTCAPTURED000000', '01E2EPAYMENTAUTHORIZED0000');
 DELETE FROM payment_transitions WHERE payment_id IN ('01E2EPAYMENTCAPTURED000000', '01E2EPAYMENTAUTHORIZED0000');
 DELETE FROM idempotency_keys WHERE payment_id IN ('01E2EPAYMENTCAPTURED000000', '01E2EPAYMENTAUTHORIZED0000');

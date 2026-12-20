@@ -213,6 +213,41 @@ func (q *Queries) MarkOutboxProcessing(ctx context.Context, id string) error {
 	return err
 }
 
+const peekPendingOutbox = `-- name: PeekPendingOutbox :many
+SELECT id, event_type, payload
+FROM outbox_events
+WHERE status = 'pending' AND next_attempt_at <= now()
+ORDER BY next_attempt_at ASC
+LIMIT $1
+`
+
+type PeekPendingOutboxRow struct {
+	ID        string
+	EventType string
+	Payload   []byte
+}
+
+// トランザクションの外で準備するために読む。ロックしないので、ほかのワーカーが処理中のイベントも返る
+func (q *Queries) PeekPendingOutbox(ctx context.Context, limit int32) ([]PeekPendingOutboxRow, error) {
+	rows, err := q.db.Query(ctx, peekPendingOutbox, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PeekPendingOutboxRow{}
+	for rows.Next() {
+		var i PeekPendingOutboxRow
+		if err := rows.Scan(&i.ID, &i.EventType, &i.Payload); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const rescheduleOutbox = `-- name: RescheduleOutbox :exec
 UPDATE outbox_events
 SET status = 'pending', retry_count = retry_count + 1, next_attempt_at = $2, last_error = $3
