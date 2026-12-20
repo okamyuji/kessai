@@ -39,12 +39,12 @@ Goアプリ（cmd/server）
 
 PostgreSQL 18（Docker Compose）
   ├─ products / payments / payment_transitions
-  ├─ idempotency_keys / ledger_entries
+  ├─ idempotency_keys / ledger_entries / refund_attempts
   ├─ outbox_events / webhook_events
   └─ admin_users / admin_sessions / audit_logs
 ```
 
-技術スタックの選定理由は`docs/design/adr/`のADR 1〜17に記録しています。要点だけ抜粋します。
+技術スタックの選定理由は`docs/design/adr/`のADRに記録しています。要点だけ抜粋します。
 
 | 領域 | 選定 | 主な理由 |
 |---|---|---|
@@ -117,10 +117,10 @@ stripe-mockで確認できるのは、サーバ側でPaymentIntentを作成し�
 
 ### Stripeテストキーでカード入力とWebhookを確認する
 
-カード入力、3DS認証、決済確定まで確認する場合は、Stripe Dashboardのテストモードで公開可能キーとシークレットキーを取得し、`.env`の`STRIPE_*`を置き換えて`STRIPE_MOCK_URL`を削除してください。Webhookをローカル受信する場合はStripe CLIで次を実行し、表示される署名シークレットを`STRIPE_WEBHOOK_SECRET`へ設定します。Stripe CLIは転送するイベントの指定（`--events`）を求めるので、kessaiが扱う4種類を渡します。
+カード入力、3DS認証、決済確定まで確認する場合は、Stripe Dashboardのテストモードで公開可能キーとシークレットキーを取得し、`.env`の`STRIPE_*`を置き換えて`STRIPE_MOCK_URL`を削除してください。Webhookをローカル受信する場合はStripe CLIで次を実行し、表示される署名シークレットを`STRIPE_WEBHOOK_SECRET`へ設定します。Stripe CLIは転送するイベントの指定（`--events`）を求めるので、kessaiが扱うイベントを渡します。
 
 ```bash
-stripe listen --events payment_intent.amount_capturable_updated,payment_intent.succeeded,payment_intent.payment_failed,payment_intent.canceled --forward-to http://127.0.0.1:8081/webhooks/stripe
+stripe listen --events payment_intent.amount_capturable_updated,payment_intent.succeeded,payment_intent.payment_failed,payment_intent.canceled,refund.created,refund.updated,refund.failed --forward-to http://127.0.0.1:8081/webhooks/stripe
 ```
 
 ### 全テスト実行
@@ -165,7 +165,7 @@ cd test/e2e && pnpm install && pnpm exec playwright install chromium
 
 ## AWSデプロイ
 
-`deploy/terraform/`にVPC/ALB/ECS Fargate/RDS PostgreSQL 18/ECR/Secrets Manager一式があります。ADR-0017に構成理由を記録しています。
+`deploy/terraform/`にCloudFront/VPC/ALB/ECS Fargate/RDS PostgreSQL 18/ECR/Secrets Manager一式があり、ブラウザとWebhookはCloudFrontのHTTPSで受けてALBへ転送します。構成理由はADR-0017とADR-0019に記録しています。
 
 ```bash
 cd deploy/terraform
@@ -178,7 +178,7 @@ terraform init && terraform apply
 
 ### AWSでの実測（ap-northeast-1、ローカルMac→インターネット越し、2026-08-11時点）
 
-Budget構成（Fargate 0.5vCPU/1GB SPOT + RDS `db.t4g.micro`）で実測しました。
+CloudFrontを入れる前の、ALBへ直接つないでいた構成の値です。Budget構成（Fargate 0.5vCPU/1GB SPOT + RDS `db.t4g.micro`）で測りました。今の構成はCloudFrontを経由するので、ALBへ直接は接続できず、この経路は再現できません。
 
 | 経路 | TTFB | Total |
 |---|---|---|
@@ -187,7 +187,7 @@ Budget構成（Fargate 0.5vCPU/1GB SPOT + RDS `db.t4g.micro`）で実測しま�
 | GET `/tokusho`（静的テンプレート） | 中央値 24ms | 中央値 24ms |
 | 並行10リクエスト（GET `/`） | ─ | min 53ms、median 60ms、max 87ms、avg 65ms |
 
-インターネット越しのDNS→TCP→TLS(HTTPS未使用時はTCPのみ)→ALB→ECS→RDSを含めた実測値です。RDSがprivateサブネット内で完結するため、DBクエリのラウンドトリップも安定しています。
+インターネット越しのDNS→TCP→ALB（HTTP）→ECS→RDSを含めた値で、CloudFrontでの処理とTLSの時間は含みません。RDSがprivateサブネット内で完結するため、DBクエリのラウンドトリップも安定しています。
 
 ## 設計文書
 
@@ -196,7 +196,7 @@ Budget構成（Fargate 0.5vCPU/1GB SPOT + RDS `db.t4g.micro`）で実測しま�
 | ファイル | 内容 |
 |---|---|
 | `docs/01-requirements-analysis.md` | 背景・目的・スコープ・機能要件のMECEツリー |
-| `docs/02-requirements-specification.md` | FR14件・NFR7件（受け入れ条件付き）・MVP境界・用語集 |
+| `docs/02-requirements-specification.md` | 機能要件と非機能要件（受け入れ条件付き）・MVP境界・用語集 |
 | `docs/03-basic-design.md` | アーキテクチャ・状態遷移テーブル・データモデル・処理フロー・エラー設計 |
 | `docs/design/adr/ADR-0001..0017` | 各設計決定の背景・根拠・影響・検討した代替案 |
 

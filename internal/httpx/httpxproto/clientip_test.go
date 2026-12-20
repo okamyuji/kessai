@@ -28,7 +28,7 @@ func TestClientIP(t *testing.T) {
 			if c.xff != "" {
 				r.Header.Set("X-Forwarded-For", c.xff)
 			}
-			if got := httpxproto.ClientIP(r); got != c.want {
+			if got := httpxproto.ClientIP(r, 1); got != c.want {
 				t.Fatalf("ClientIP=%q want %q", got, c.want)
 			}
 		})
@@ -42,7 +42,35 @@ func TestClientIP_MultipleXFFLines(t *testing.T) {
 	r.RemoteAddr = "10.0.0.5:80"
 	r.Header.Add("X-Forwarded-For", "203.0.113.99")
 	r.Header.Add("X-Forwarded-For", "198.51.100.7")
-	if got := httpxproto.ClientIP(r); got != "198.51.100.7" {
+	if got := httpxproto.ClientIP(r, 1); got != "198.51.100.7" {
 		t.Fatalf("ClientIP=%q want 198.51.100.7", got)
+	}
+}
+
+// CloudFrontとALBの2段を通ると、利用者のIPは末尾から2番目にある（末尾はALBが足したCloudFrontのIP）
+func TestClientIP_TrustedHops(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, xff, want string
+		hops            int
+	}{
+		{"2段なら末尾から2番目", "203.0.113.99, 198.51.100.7, 130.176.0.1", "198.51.100.7", 2},
+		{"偽の先頭は使わない", "1.1.1.1, 2.2.2.2, 198.51.100.7, 130.176.0.1", "198.51.100.7", 2},
+		{"値が段数より少なければRemoteAddr", "130.176.0.1", "10.0.0.5", 2},
+		{"段数ちょうどなら先頭", "198.51.100.7, 130.176.0.1", "198.51.100.7", 2},
+		{"選んだ値が空ならRemoteAddr", " , 130.176.0.1", "10.0.0.5", 2},
+		{"0段は中継なしとしてRemoteAddr", "198.51.100.7, 130.176.0.1", "10.0.0.5", 0},
+		{"1段なら末尾", "198.51.100.7, 130.176.0.1", "130.176.0.1", 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := httptest.NewRequest("GET", "/", nil)
+			r.RemoteAddr = "10.0.0.5:80"
+			r.Header.Set("X-Forwarded-For", c.xff)
+			if got := httpxproto.ClientIP(r, c.hops); got != c.want {
+				t.Fatalf("ClientIP=%q want %q", got, c.want)
+			}
+		})
 	}
 }

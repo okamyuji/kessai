@@ -86,6 +86,14 @@ func (s *stubStripe) CreatePaymentIntent(_ context.Context, req stripeclient.Cre
 func (s *stubStripe) CapturePaymentIntent(context.Context, stripeclient.CaptureRequest) (*stripeclient.Intent, error) {
 	return nil, nil
 }
+func (*stubStripe) ListRefunds(context.Context, string) ([]stripeclient.Refund, error) {
+	return nil, nil
+}
+
+func (*stubStripe) GetRefund(context.Context, string) (*stripeclient.Refund, error) {
+	return nil, nil
+}
+
 func (s *stubStripe) Refund(context.Context, stripeclient.RefundRequest) (*stripeclient.Refund, error) {
 	return nil, nil
 }
@@ -634,5 +642,78 @@ func TestPSPRoutes_RateLimitedByClientIP(t *testing.T) {
 	}
 	if strings.Join(lim.keys, ",") != "127.0.0.1,127.0.0.1" {
 		t.Fatalf("鍵=%v", lim.keys)
+	}
+}
+
+// TestPSPRoutes_RateLimitKeyHonorsProxyHops 中継が2段（CloudFrontとALB）なら、X-Forwarded-Forの末尾から2番目を鍵にすることを検証する
+func TestPSPRoutes_RateLimitKeyHonorsProxyHops(t *testing.T) {
+	pool := requirePG(t)
+	lim := &allowN{n: 0}
+	srv, _ := newServer(t, pool, func(d *httpx.CheckoutDeps) { d.PSPLimiter = lim; d.ProxyHops = 2 })
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/pay/01MA63EYE728WFP2EM6GJ7SKP3", nil)
+	req.Header.Set("X-Forwarded-For", "203.0.113.99, 198.51.100.7, 130.176.0.1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests || strings.Join(lim.keys, ",") != "198.51.100.7" {
+		t.Fatalf("status=%d 鍵=%v", resp.StatusCode, lim.keys)
+	}
+}
+
+// TestPostCheckout_ClosedUntilWebhookSecretIsSet 署名シークレットが例の値のままの間は、Webhookを受けられないので購入を始めない
+func TestPostCheckout_ClosedUntilWebhookSecretIsSet(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	productID := seedProduct(t, ctx, pool)
+	srv, _ := newServer(t, pool, func(d *httpx.CheckoutDeps) { d.CheckoutClosed = true })
+	c := newClient(t)
+	getResp, err := c.Get(srv.URL + "/")
+	if err != nil {
+		t.Fatalf("GET /: %v", err)
+	}
+	defer func() { _ = getResp.Body.Close() }()
+	body, _ := io.ReadAll(getResp.Body)
+	form := url.Values{
+		"product_id": {productID}, "idempotency_key": {extractIdempotencyKey(string(body))},
+		httpxproto.CSRFFormField: {extractCSRFToken(string(body))},
+	}
+	req, _ := http.NewRequest("POST", srv.URL+"/checkout", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	resp, err := c.Do(req)
+
+	if err != nil {
+		t.Fatalf("POST: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	got, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(got), "/problems/checkout-unavailable") {
+		t.Fatalf("status=%d body=%s", resp.StatusCode, got)
+	}
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM payments`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("決済が作られた: n=%d err=%v", n, err)
+	}
+}
+
+// TestWebhook_RefusedUntilWebhookSecretIsSet 例の値は公開されているので、それで署名した偽の通知を受け付けない
+func TestWebhook_RefusedUntilWebhookSecretIsSet(t *testing.T) {
+	pool := requirePG(t)
+	called := false
+	srv, _ := newServer(t, pool, func(d *httpx.CheckoutDeps) {
+		d.CheckoutClosed = true
+		d.WebhookHandler = http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true })
+	})
+
+	resp, err := http.Post(srv.URL+"/webhooks/stripe", "application/json", strings.NewReader(`{}`))
+
+	if err != nil {
+		t.Fatalf("POST: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusServiceUnavailable || called {
+		t.Fatalf("status=%d handler_called=%v want 503/false", resp.StatusCode, called)
 	}
 }

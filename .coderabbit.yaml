@@ -7,18 +7,23 @@ reviews:
     - "!web/templates/*_templ.go"
     - "!web/static/htmx.min.js"
   path_instructions:
+    - path: "**"
+      instructions: |
+        決定済みの設計として扱い、再提案しないこと。
+        - 本番環境への展開はまだ無い。新旧バージョンの混在、旧構成からのアップグレードや移行、旧バージョンへの切り戻しは扱わない。マイグレーションの down と旧データの扱い、移行と切り戻しの手順を指摘しない。
     - path: "internal/admin/**"
       instructions: |
         決定済みの設計として扱い、再提案しないこと。
         - 管理画面のキャプチャと返金は、Stripeを同期で呼ぶ（ADR-0018）。ブレーカーがOpenなら503を返す。
-        - 返金は管理画面からだけ行い、Stripeダッシュボードからの返金は対象外とする。charge.refundedは購読せず、決済詳細にChargeのイベントを紐づけない（docs/03-basic-design.md 2.1.1）。
+        - 返金は管理画面からだけ行い、Stripeダッシュボードからの返金は対象外とする。charge.refundedは購読せず、試行IDのメタデータがない返金のイベントは反映しない（docs/03-basic-design.md 2.1.1）。
+        - 返金はStripeを呼ぶ前に試行（refund_attempts）として記録し、Stripeの返金のstatusに合わせて確定する。記帳するのはsucceededの間だけで、pendingとrequires_actionは記帳せずに残し、その決済の次の返金を409で止める。記帳済みの返金がsucceededでなくなれば逆仕訳で取り消す。refund.created、refund.updated、refund.failedのWebhookは、Stripeから返金を取り直した今のstatusで反映する（ADR-0020）。
         - セッションとCSRFのCookieは常にSecure、HttpOnly、SameSite=Laxを付ける。ブラウザは http://127.0.0.1 と http://localhost を安全なコンテキストとして扱うので、ローカル環境の開発もhttpのまま動く。Secureを外す設定は設けない。
+        - 起動時にADMIN_EMAILの管理者がDBにおらずADMIN_INITIAL_PASSWORDも空なら、起動を止める。ほかの管理者がいても止める。判定はADMIN_EMAILの行の有無だけで行う。
         受け入れたリスクとして扱い、指摘しないこと（店舗1つと管理者数名の規模を前提にする）。
         - 返金理由の長さに上限を設けない。送れるのはログイン済みの管理者だけで、Goのフォームの上限（10MiB）で止まる。
         - 決済詳細の照会（webhook_eventsのpayloadのJSON式、audit_logsのsubject）に索引を作らない。件数が店舗1つの規模にとどまるため。
         - RateLimiterは送信元ごとの記録をメモリから消さない。メモリが目立って増えるには数十万の異なる送信元が要るため。
         - 決済一覧はページ番号を1万で丸めるので、決済が50万件を超えると最終ページにも「次へ」が出て同じページに戻る。表示上の不具合にとどまるため。
-        - 新旧のワーカーが混在する間や、アップグレード前にOutboxを処理したWebhookは、処理状態が received のまま残る。Outbox側の結果は残り、表示だけがずれるため。
         - SSEの配信ハブは、接続した後にセッションが切れても既存の接続を閉じない。届くのは本文の無いイベントの種別と時刻だけで、詳細の取得と再接続には認証が要るため。
     - path: "web/**"
       instructions: |
@@ -29,10 +34,11 @@ reviews:
         決定済みの設計として扱い、再提案しないこと。
         - 決済確認ページ（/pay/{payment_id}）は表示のたびに、PaymentIntent IDでStripeからclient_secretを取り直す。Stripeがclient_secretの保存を禁じているため、response_snapshotには入れない。
         - CSRFのCookieは常にSecureを付ける。
-        - Stripeを呼ぶ公開ルート（POST /checkout、GET /pay/{payment_id}）は、送信元IPごとに1分30回に制限する。送信元IPはALBがX-Forwarded-Forの末尾に足した値を使う。
+        - Stripeを呼ぶ公開ルート（POST /checkout、GET /pay/{payment_id}）は、送信元IPごとに1分30回に制限する。送信元IPは信頼する中継（TRUSTED_PROXY_HOPS段）がX-Forwarded-Forに足した値を使う。AWS構成はCloudFrontとALBの2段（ADR-0019）。
         受け入れたリスクとして扱い、指摘しないこと。
-        - ClientIPは送信元IPの形を検証しない。本番はセキュリティグループでALBからの受信だけを許すので、末尾はALBが足した値になる。
-        - X-Forwarded-Forが複数行で届いたとき、ALBがどの行に値を足すかは実物で確かめていない。ClientIPは全行をつないだ値の末尾を使う。
+        - ClientIPは送信元IPの形を検証しない。本番はCloudFrontからの受信だけをALBへ通すので、末尾からTRUSTED_PROXY_HOPS段目（AWS構成では2段目）は信頼する中継のCloudFrontが足した値になる。
+        - X-Forwarded-Forが複数行で届いたとき、ALBがどの行に値を足すかは実物で確かめていない。ClientIPは全行をつないだ値の末尾から、TRUSTED_PROXY_HOPS段目を使う。
+        - ClientIPは巨大なX-Forwarded-Forでも全要素を分割する。AWS構成ではCloudFrontの要求サイズの上限（ヘッダ込み32KB）で抑えられる。
     - path: "internal/payment/**"
       instructions: |
         決定済みの設計として扱い、再提案しないこと。
@@ -43,7 +49,30 @@ reviews:
         受け入れたリスクとして扱い、指摘しないこと。
         - stripeclientが外すのは、*stripe.Errorの一番外側のPaymentIntent、SetupIntent、PaymentMethod、Sourceだけ。内側の型付きエラー（CardErrorなど）とLastResponseには元の本文が残るが、コードはそれをログに書かない。将来カードの拒否理由で処理を分けられるよう、型付きエラーは残す。
         - Stripeがerrorキーの無い4xxや型の合わない成功応答を返すと、stripe-goは本文をそのままエラー文に入れる。仕様外の応答でだけ起きるので、障害の原因を調べられるよう詳細を残す。
-        - client_secretを保存しない版から、保存する旧版へは戻せない（0003のdownは値を戻さない）。本番の運用はまだ無いため。
         - ブレーカーは、Openになる前に取った許可の成否も、Half-Openの間に届けば数える。古い呼び出しの成否もその時点のStripeの状態を表すため。
         - 決済確認ページのPaymentIntentの取得も、キャプチャや返金と同じブレーカーに結果を数える。どれも同じStripeへの呼び出しで、Stripeの障害を1つの状態で表すため。
-        - ECSの入れ替えで新旧のタスクが重なる間に、旧タスクがclient_secretを含む行を書くと、0003の後も残る。本番の運用はまだ無く、新しく作る環境では起きないので、もう一度消すマイグレーションは足さない。
+    - path: "cmd/server/**"
+      instructions: |
+        決定済みの設計として扱い、再提案しないこと。
+        - STRIPE_WEBHOOK_SECRETが例の値（whsec_replace_me）の間、アプリは購入を始めずに503（checkout-unavailable）を返し、Webhookも同じ503で断る。送信先を登録して署名シークレットを反映するまでの間に、承認を記録できない購入を受け付けないため。
+        受け入れたリスクとして扱い、指摘しないこと。
+        - 停止（SIGTERM）の10秒の打ち切りは、Stripeを待っている管理操作を待たない。デプロイと管理操作が数秒の幅で重なったときだけ起きる。返金は試行がreservedのまま残り、10分の後の操作でStripeの返金一覧と試行IDで照合して確定するので、二重には返金しない。
+    - path: "db/queries/**"
+      instructions: |
+        決定済みの設計として扱い、再提案しないこと。
+        - webhook_events.payload は data.object.client_secret を外して保存する。
+    - path: "internal/platform/config/**"
+      instructions: |
+        受け入れたリスクとして扱い、指摘しないこと。
+        - 数値の設定は下限だけを検証し、上限は設けない。TRUSTED_PROXY_HOPSやAUTH_EXPIRY_DAYSに極端な値を入れたときの挙動（全員が1つの回数制限を共有する、期限の計算が溢れる）は、運用者が環境変数を誤ったときだけ起きる。同梱のTerraformはTRUSTED_PROXY_HOPS=2に固定している。
+    - path: "deploy/terraform/**"
+      instructions: |
+        決定済みの設計として扱い、再提案しないこと（ADR-0017、ADR-0019）。
+        - ブラウザとStripeのWebhookはCloudFrontの既定のドメイン（HTTPS）を使い、独自ドメインとACMは使わない。
+        - admin_initial_passwordは必須の変数で、タスク定義は常にSecrets Managerのキーを参照する。初期管理者を作った後も値は残し、削除できる入力にはしない。
+        - ALBはHTTPだけで、CloudFrontのプレフィックスリストからの受信と、X-Origin-Verifyヘッダが一致する要求だけを転送する。
+        - アプリはTRUSTED_PROXY_HOPS=2で、X-Forwarded-Forの末尾から2番目を送信元IPアドレスにする。
+        - ECSのサービスはdeployment_circuit_breaker（rollbackあり）を使う。初回のデプロイは戻る先がないのでFAILEDで止まり、READMEの手順でrolloutStateを確かめる。
+        - ECSのサービスは秘密の値の版（aws_secretsmanager_secret_version）に依存し、同じapplyでは秘密の値を先に更新する。
+        - stripe_webhook_secretが例の値（whsec_replace_me）の間、アプリは購入を始めずに503（checkout-unavailable）を返し、Webhookも同じ503で断る。送信先を登録して署名シークレットを反映するまでの間に、承認を記録できない購入を受け付けないため。
+        - ECRリポジトリのforce_deleteは変数ecr_force_delete（既定false）で、既定ではイメージが残っているとdestroyで消さない。READMEの撤退の手順で先にイメージを消す。

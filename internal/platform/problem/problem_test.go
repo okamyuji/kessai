@@ -23,6 +23,8 @@ func TestConstructors(t *testing.T) {
 		{"invalid-transition", func() *problem.Problem { return problem.InvalidTransition("d") }, problem.TypeInvalidTransition, 409, false},
 		{"refund-exceeds-amount", func() *problem.Problem { return problem.RefundExceedsAmount("d") }, problem.TypeRefundExceedsAmount, 422, false},
 		{"psp-unavailable", func() *problem.Problem { return problem.PSPUnavailable("d") }, problem.TypePSPUnavailable, 503, true},
+		{"checkout-unavailable", func() *problem.Problem { return problem.CheckoutUnavailable("d") }, problem.TypeCheckoutUnavailable, 503, true},
+		{"psp-rejected", func() *problem.Problem { return problem.PSPRejected("d") }, problem.TypePSPRejected, 422, false},
 		{"validation", func() *problem.Problem { return problem.Validation("d") }, problem.TypeValidation, 400, false},
 		{"unauthorized", func() *problem.Problem { return problem.Unauthorized("d") }, problem.TypeUnauthorized, 401, false},
 		{"internal", func() *problem.Problem { return problem.Internal("d") }, problem.TypeInternal, 500, true},

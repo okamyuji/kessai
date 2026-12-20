@@ -31,12 +31,17 @@ type CheckoutDeps struct {
 	PubKey     string
 	StripeMock bool
 	Tokusho    templates.TokushoSnapshot
+	// CheckoutClosed trueなら購入を始めず、Webhookも受け付けない。Webhookの署名シークレットが例の値のままの間は、
+	// Stripeからの通知を検証できず承認を記録できない。例の値は公開されているので、それで署名した偽の通知も断る
+	CheckoutClosed bool
 	// WebhookHandler Stripe Webhook 受信用のハンドラ（未指定なら404）
 	WebhookHandler http.Handler
 	// AdminMux 管理画面用サブルータ（未指定なら/admin配下は404）
 	AdminMux http.Handler
 	// PSPLimiter Stripeを呼ぶ公開ルートを送信元IPごとに制限する（未指定なら制限しない）
 	PSPLimiter interface{ Allow(key string) bool }
+	// ProxyHops X-Forwarded-Forに値を足す信頼した中継の段数（httpxproto.ClientIP）
+	ProxyHops int
 }
 
 // NewMux ルーターを構築します
@@ -67,11 +72,20 @@ func NewMux(deps CheckoutDeps, csrfKey []byte, staticDir string) http.Handler {
 	// Webhook は CSRF/CSP なしで別ハンドラに割り当てる（署名検証で防御）
 	if deps.WebhookHandler != nil {
 		outer := http.NewServeMux()
-		outer.Handle("POST /webhooks/stripe", AccessLog(deps.Logger)(deps.WebhookHandler))
+		outer.Handle("POST /webhooks/stripe", AccessLog(deps.Logger)(webhookHandler(deps)))
 		outer.Handle("/", protected)
 		return outer
 	}
 	return protected
+}
+
+func webhookHandler(deps CheckoutDeps) http.Handler {
+	if !deps.CheckoutClosed {
+		return deps.WebhookHandler
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		problem.CheckoutUnavailable("署名シークレットが未設定のためWebhookを受け付けていません").Write(w, deps.Logger)
+	})
 }
 
 // indexHandler 商品1件目を出す。存在しなければ空表示。
@@ -116,6 +130,10 @@ var idempotencyKeyRe = regexp.MustCompile(`^[0-9A-HJKMNP-TV-Z]{26}$`)
 // checkoutSubmitHandler POST /checkout: フォームの冪等性キーでPaymentIntent作成→/pay/:idへ302
 func checkoutSubmitHandler(deps CheckoutDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if deps.CheckoutClosed {
+			problem.CheckoutUnavailable("ただいま購入を受け付けていません").Write(w, deps.Logger)
+			return
+		}
 		if err := r.ParseForm(); err != nil {
 			problem.Validation("フォーム解析失敗").Write(w, deps.Logger)
 			return
@@ -259,7 +277,7 @@ func limitPSP(deps CheckoutDeps, next http.HandlerFunc) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !deps.PSPLimiter.Allow(httpxproto.ClientIP(r)) {
+		if !deps.PSPLimiter.Allow(httpxproto.ClientIP(r, deps.ProxyHops)) {
 			WriteProblem(w, deps.Logger, problem.RateLimited("リクエストが多すぎる。時間を置いて再試行する"))
 			return
 		}

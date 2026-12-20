@@ -130,10 +130,36 @@ func TestBalance_UnknownSide(t *testing.T) {
 	}
 }
 
+func TestBuildRefundReversalTransfer_SwapsRefundSides(t *testing.T) {
+	t.Parallel()
+	tr, err := ledger.BuildRefundReversalTransfer("PAY01", 2, money.MustNew(500))
+	if err != nil {
+		t.Fatalf("err=%v", err)
+	}
+	if tr.ID != "PAY01:refund_reversal:2" {
+		t.Fatalf("ID=%s", tr.ID)
+	}
+	if tr.Debit.Account != ledger.AccountPSPReceivable || tr.Debit.Side != ledger.SideDebit || tr.Debit.Amount != money.MustNew(500) {
+		t.Fatalf("reversal debit不正: %+v", tr.Debit)
+	}
+	if tr.Credit.Account != ledger.AccountRefunds || tr.Credit.Side != ledger.SideCredit || tr.Credit.Amount != money.MustNew(500) {
+		t.Fatalf("reversal credit不正: %+v", tr.Credit)
+	}
+	if _, err := ledger.BuildRefundReversalTransfer("", 1, money.MustNew(1)); !errors.Is(err, ledger.ErrEmptyPaymentID) {
+		t.Fatalf("空のpayment_id: err=%v", err)
+	}
+	if _, err := ledger.BuildRefundReversalTransfer("PAY01", 1, money.MustNew(0)); !errors.Is(err, ledger.ErrInvalidAmount) {
+		t.Fatalf("0円: err=%v", err)
+	}
+	if _, err := ledger.BuildRefundReversalTransfer("PAY01", 0, money.MustNew(1)); err == nil {
+		t.Fatal("連番0が通った")
+	}
+}
+
 func TestAllEventKinds(t *testing.T) {
 	t.Parallel()
 	got := ledger.AllEventKinds()
-	if len(got) != 2 {
-		t.Fatalf("len=%d want 2", len(got))
+	if len(got) != 3 {
+		t.Fatalf("len=%d want 3", len(got))
 	}
 }

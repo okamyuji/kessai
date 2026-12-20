@@ -11,6 +11,24 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const deferOutbox = `-- name: DeferOutbox :exec
+UPDATE outbox_events
+SET status = 'pending', next_attempt_at = $2, last_error = $3
+WHERE id = $1
+`
+
+type DeferOutboxParams struct {
+	ID            string
+	NextAttemptAt pgtype.Timestamptz
+	LastError     *string
+}
+
+// 外部の一時的な失敗（Stripeの障害など）では再試行の回数を増やさずに後へ回す。回数で捨てると、障害が長引いたときに反映できなくなるため
+func (q *Queries) DeferOutbox(ctx context.Context, arg DeferOutboxParams) error {
+	_, err := q.db.Exec(ctx, deferOutbox, arg.ID, arg.NextAttemptAt, arg.LastError)
+	return err
+}
+
 const enqueueOutboxEvent = `-- name: EnqueueOutboxEvent :one
 INSERT INTO outbox_events (id, event_type, payload, next_attempt_at)
 VALUES ($1, $2, $3, now())
@@ -211,6 +229,41 @@ UPDATE outbox_events SET status = 'processing' WHERE id = $1
 func (q *Queries) MarkOutboxProcessing(ctx context.Context, id string) error {
 	_, err := q.db.Exec(ctx, markOutboxProcessing, id)
 	return err
+}
+
+const peekPendingOutbox = `-- name: PeekPendingOutbox :many
+SELECT id, event_type, payload
+FROM outbox_events
+WHERE status = 'pending' AND next_attempt_at <= now()
+ORDER BY next_attempt_at ASC
+LIMIT $1
+`
+
+type PeekPendingOutboxRow struct {
+	ID        string
+	EventType string
+	Payload   []byte
+}
+
+// トランザクションの外で準備するために読む。ロックしないので、ほかのワーカーが処理中のイベントも返る
+func (q *Queries) PeekPendingOutbox(ctx context.Context, limit int32) ([]PeekPendingOutboxRow, error) {
+	rows, err := q.db.Query(ctx, peekPendingOutbox, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PeekPendingOutboxRow{}
+	for rows.Next() {
+		var i PeekPendingOutboxRow
+		if err := rows.Scan(&i.ID, &i.EventType, &i.Payload); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const rescheduleOutbox = `-- name: RescheduleOutbox :exec

@@ -19,6 +19,8 @@ const (
 	TypeInvalidTransition     TypeURI = "/problems/invalid-transition"
 	TypeRefundExceedsAmount   TypeURI = "/problems/refund-exceeds-amount"
 	TypePSPUnavailable        TypeURI = "/problems/psp-unavailable"
+	TypePSPRejected           TypeURI = "/problems/psp-rejected"
+	TypeCheckoutUnavailable   TypeURI = "/problems/checkout-unavailable"
 	TypeValidation            TypeURI = "/problems/validation"
 	TypeRateLimited           TypeURI = "/problems/rate-limited"
 	TypeUnauthorized          TypeURI = "/problems/unauthorized"
@@ -85,6 +87,16 @@ func RefundExceedsAmount(detail string) *Problem {
 // PSPUnavailable Circuit Breakerがopen、またはhalf_openで試行中のためStripeを呼ばなかった。Stripe呼び出し自体の失敗はInternalになる
 func PSPUnavailable(detail string) *Problem {
 	return New(TypePSPUnavailable, "決済代行サービスが一時的に利用できない", http.StatusServiceUnavailable, detail).WithRetryable(true)
+}
+
+// PSPRejected Stripeが操作を断ったか、返金を失敗にした（422、再試行しても結果は変わらない）
+func PSPRejected(detail string) *Problem {
+	return New(TypePSPRejected, "Stripeが操作を受け付けない", http.StatusUnprocessableEntity, detail)
+}
+
+// CheckoutUnavailable Webhookの署名シークレットが未設定で、購入を受け付けていない
+func CheckoutUnavailable(detail string) *Problem {
+	return New(TypeCheckoutUnavailable, "購入を受け付けていない", http.StatusServiceUnavailable, detail).WithRetryable(true)
 }
 
 // Validation 入力検証エラー

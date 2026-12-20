@@ -65,7 +65,7 @@ variable "db_allocated_storage" {
 }
 
 variable "container_image" {
-  description = "実行するコンテナイメージ（例: <account>.dkr.ecr.<region>.amazonaws.com/kessai:latest）。空ならECRのlatest"
+  description = "実行するコンテナイメージ（例: <account>.dkr.ecr.<region>.amazonaws.com/kessai-dev:latest）。空ならECRのlatest"
   type        = string
   default     = ""
 }
@@ -93,6 +93,12 @@ variable "admin_email" {
   type        = string
 }
 
+variable "admin_initial_password" {
+  description = "初期adminのパスワード。admin_emailの管理者がDBにいないときに、その管理者を作るのに使う"
+  type        = string
+  sensitive   = true
+}
+
 variable "session_signing_key" {
   description = "セッション署名キー（32バイト以上）"
   type        = string
@@ -101,6 +107,12 @@ variable "session_signing_key" {
 
 variable "enable_budget_mode" {
   description = "true=コスト最適化（NAT削除、ECSをpublicサブネット/public IP、Fargate Spot、RDSバックアップ0）"
+  type        = bool
+  default     = false
+}
+
+variable "ecr_force_delete" {
+  description = "trueならECRにイメージが残っていてもterraform destroyでリポジトリごと消す"
   type        = bool
   default     = false
 }

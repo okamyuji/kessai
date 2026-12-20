@@ -24,13 +24,19 @@ var expected = map[[2]string]sm.State{
 	// partially_refunded行
 	{string(sm.StatePartiallyRefunded), string(sm.EventRefundPartial)}: sm.StatePartiallyRefunded,
 	{string(sm.StatePartiallyRefunded), string(sm.EventRefundFull)}:    sm.StateRefunded,
+	// 記帳済みの返金をStripeが失敗にしたときの取り消し
+	{string(sm.StatePartiallyRefunded), string(sm.EventRefundRevertPartial)}: sm.StatePartiallyRefunded,
+	{string(sm.StatePartiallyRefunded), string(sm.EventRefundRevertAll)}:     sm.StateCaptured,
+	// refunded行
+	{string(sm.StateRefunded), string(sm.EventRefundRevertPartial)}: sm.StatePartiallyRefunded,
+	{string(sm.StateRefunded), string(sm.EventRefundRevertAll)}:     sm.StateCaptured,
 }
 
 func TestTransitionMatrix_AllCells(t *testing.T) {
 	t.Parallel()
 	states := sm.AllStates()
 	events := sm.AllEvents()
-	// 表の全セル（8×7=56）を検査。期待表になければInvalid、あれば期待toと一致。
+	// 表の全セルを検査。期待表になければInvalid、あれば期待toと一致。
 	for _, s := range states {
 		for _, e := range events {
 			s, e := s, e
@@ -69,7 +75,7 @@ func TestIsAllowed_ConsistentWithNext(t *testing.T) {
 func TestTerminalStates(t *testing.T) {
 	t.Parallel()
 	terminal := map[sm.State]bool{
-		sm.StateCanceled: true, sm.StateExpired: true, sm.StateFailed: true, sm.StateRefunded: true,
+		sm.StateCanceled: true, sm.StateExpired: true, sm.StateFailed: true,
 	}
 	for _, s := range sm.AllStates() {
 		got := sm.IsTerminal(s)
@@ -113,6 +119,15 @@ func TestNonTerminal_MustHaveExitEdge(t *testing.T) {
 		}
 		if len(sm.TransitionsFrom(s)) == 0 {
 			t.Errorf("非終端 %s に脱出辺がない", s)
+		}
+	}
+}
+
+// 管理画面の返金は部分返金の可否だけで返金できるかを判定するので、2つのイベントは同じ状態で許される必要がある
+func TestRefundPartialAndFull_AllowedInSameStates(t *testing.T) {
+	for _, s := range sm.AllStates() {
+		if sm.IsAllowed(s, sm.EventRefundPartial) != sm.IsAllowed(s, sm.EventRefundFull) {
+			t.Errorf("%s: 部分返金=%v 全額返金=%v", s, sm.IsAllowed(s, sm.EventRefundPartial), sm.IsAllowed(s, sm.EventRefundFull))
 		}
 	}
 }

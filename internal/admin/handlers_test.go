@@ -13,6 +13,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -77,11 +78,27 @@ func requirePG(t *testing.T) *pgxpool.Pool {
 
 // stubStripeRefund 返金だけスタブする
 type stubStripeRefund struct {
+	mu       sync.Mutex
 	err      error
 	seqs     []int
 	captures []stripeclient.CaptureRequest
+	// createStatus 作成した返金のstatus。空ならsucceeded
+	createStatus string
+	// emptyStatus 作成した返金のstatusを空で返す（Stripeの文書ではstatusはnullになりうる）
+	emptyStatus bool
+	// errAfterCreate Stripeが返金を作った後に応答が失われたことを再現する
+	errAfterCreate error
+	// created Stripe側に作られた返金。ListRefundsが返す
+	created []stripeclient.Refund
+	// listErr ListRefundsのエラー
+	listErr   error
+	listCalls int
+	// onList ListRefundsの最初に呼ぶ（照合の間に別の試行が作られたことの再現用）
+	onList func()
 	// afterSuccess Stripe成功を返す直前に呼ぶ（ブラウザ切断の再現用）
 	afterSuccess func()
+	// onGet 返金を取り直す直前に呼ぶ
+	onGet func()
 	// during Stripeの呼び出し中に呼ぶ。そのあと渡されたctxが取り消されていれば、stripe-goと同じくctxのエラーを返す
 	during func()
 }
@@ -117,15 +134,80 @@ func (s *stubStripeRefund) CapturePaymentIntent(ctx context.Context, req stripec
 	return &stripeclient.Intent{ID: req.PaymentIntentID, Status: "succeeded", AmountJPY: req.Amount.Int64()}, nil
 }
 func (s *stubStripeRefund) Refund(ctx context.Context, req stripeclient.RefundRequest) (*stripeclient.Refund, error) {
+	s.mu.Lock()
 	s.seqs = append(s.seqs, req.RefundSeq)
-	if s.err != nil {
-		return nil, s.err
+	err := s.err
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
 	}
 	if err := s.inFlight(ctx); err != nil {
 		return nil, err
 	}
+	status := s.createStatus
+	if status == "" {
+		status = "succeeded"
+	}
+	if s.emptyStatus {
+		status = ""
+	}
+	rf := stripeclient.Refund{
+		ID: fmt.Sprintf("re_%s_%d", req.IdempotencyMaster, req.RefundSeq), Status: status,
+		AmountJPY: req.Amount.Int64(), PaymentIntentID: req.PaymentIntentID, AttemptID: req.AttemptID,
+	}
+	s.mu.Lock()
+	s.created = append(s.created, rf)
+	s.mu.Unlock()
 	s.succeeded()
-	return &stripeclient.Refund{ID: "re_" + req.IdempotencyMaster, Status: "succeeded", AmountJPY: req.Amount.Int64(), PaymentIntentID: req.PaymentIntentID}, nil
+	if s.errAfterCreate != nil {
+		return nil, s.errAfterCreate
+	}
+	return &rf, nil
+}
+
+func (s *stubStripeRefund) ListRefunds(context.Context, string) ([]stripeclient.Refund, error) {
+	if s.onList != nil {
+		s.onList()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.listCalls++
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
+	return append([]stripeclient.Refund(nil), s.created...), nil
+}
+
+func (s *stubStripeRefund) GetRefund(_ context.Context, id string) (*stripeclient.Refund, error) {
+	if s.onGet != nil {
+		s.onGet()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, rf := range s.created {
+		if rf.ID == id {
+			return &rf, nil
+		}
+	}
+	return nil, fmt.Errorf("返金 %s がない", id)
+}
+
+// setStatus Stripe側で返金のstatusが変わったことを再現する
+func (s *stubStripeRefund) setStatus(id, status string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.created {
+		if s.created[i].ID == id {
+			s.created[i].Status = status
+		}
+	}
+}
+
+// sentSeqs Stripeへ送った返金の連番
+func (s *stubStripeRefund) sentSeqs() []int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]int(nil), s.seqs...)
 }
 
 func setupCapturedPayment(t *testing.T, ctx context.Context, pool *pgxpool.Pool) (paymentID string, deps *admin.Deps, uc *payment.UseCase, stripe *stubStripeRefund) {
@@ -521,6 +603,41 @@ func TestEnsureInitialAdmin_CreatesOnceAndIdempotent(t *testing.T) {
 	}
 }
 
+// 複数のタスクが同時に起動して同じ初期管理者を作っても、負けた側をエラーにしない
+func TestEnsureInitialAdmin_ConcurrentStartsAllSucceed(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	q := sqlc.New(pool)
+	for round := range 5 {
+		email := fmt.Sprintf("race%d@example.com", round)
+		errs := make(chan error, 2)
+		for range 2 {
+			go func() { errs <- admin.EnsureInitialAdmin(ctx, q, idgen.NewDefault(), email, "Boot-secret1") }()
+		}
+		for range 2 {
+			if err := <-errs; err != nil {
+				t.Fatalf("round %d: %v", round, err)
+			}
+		}
+	}
+}
+
+// 管理者がおらず初期パスワードも無ければ、誰もログインできないまま動かないようエラーにする
+func TestEnsureInitialAdmin_FailsWhenNoAdminAndNoPassword(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	q := sqlc.New(pool)
+	if err := admin.EnsureInitialAdmin(ctx, q, idgen.NewDefault(), "nobody@example.com", ""); err == nil {
+		t.Fatal("管理者もパスワードも無いのにエラーにならない")
+	}
+	if err := admin.EnsureInitialAdmin(ctx, q, idgen.NewDefault(), "nobody@example.com", "Boot-secret1"); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := admin.EnsureInitialAdmin(ctx, q, idgen.NewDefault(), "nobody@example.com", ""); err != nil {
+		t.Fatalf("作成済みならパスワードを外してもよい: %v", err)
+	}
+}
+
 // TestLogin_RateLimit_429Problem レート制限超過時にHTTP 429とProblem本文のstatusが一致することを検証する
 func TestLogin_RateLimit_429Problem(t *testing.T) {
 	pool := requirePG(t)
@@ -741,7 +858,8 @@ func TestExecuteRefund_HugeAmountAfterPartialRefund_ExceedsWithoutCallingStripe(
 	}
 }
 
-// TestExecuteRefund_ConcurrentSameAmount_AppliesOnce 同じ金額の返金が重なり、Stripeが同じ返金を返しても、返金累計と監査ログを二重に記録しないことを検証する
+// TestExecuteRefund_ConcurrentSameAmount_AppliesOnce 1つ目の返金がStripeから戻ってDBへ書く前に別の端末が同じ返金を送っても、
+// 後の端末はStripeへ送らずに処理中で止まり、返金累計と監査ログを二重に記録しないことを検証する
 func TestExecuteRefund_ConcurrentSameAmount_AppliesOnce(t *testing.T) {
 	pool := requirePG(t)
 	ctx := context.Background()
@@ -749,8 +867,8 @@ func TestExecuteRefund_ConcurrentSameAmount_AppliesOnce(t *testing.T) {
 	// 1つ目がStripeから戻った直後、DBへ書く前に、別の端末の返金を割り込ませる
 	stripe.afterSuccess = func() {
 		stripe.afterSuccess = nil
-		if _, err := deps.ExecuteRefund(ctx, paymentID, money.MustNew(400), "端末B", "admin-2"); err != nil {
-			t.Errorf("端末Bの返金: %v", err)
+		if _, err := deps.ExecuteRefund(ctx, paymentID, money.MustNew(400), "端末B", "admin-2"); !errors.Is(err, admin.ErrRefundInProgress) {
+			t.Errorf("端末Bの返金: %v want ErrRefundInProgress", err)
 		}
 	}
 	res, err := deps.ExecuteRefund(ctx, paymentID, money.MustNew(400), "端末A", "admin-1")
@@ -760,8 +878,8 @@ func TestExecuteRefund_ConcurrentSameAmount_AppliesOnce(t *testing.T) {
 	if res.RefundedJPY != 400 || res.State != "partially_refunded" {
 		t.Fatalf("res=%+v", res)
 	}
-	if strings.Join(intsToStrings(stripe.seqs), ",") != "1,1" {
-		t.Fatalf("2つの返金が同じ連番でStripeを呼んでいない: %v", stripe.seqs)
+	if strings.Join(intsToStrings(stripe.seqs), ",") != "1" {
+		t.Fatalf("Stripeへ送った連番=%v want 1回だけ", stripe.seqs)
 	}
 	q := sqlc.New(pool)
 	pay, err := q.GetPayment(ctx, paymentID)
@@ -861,6 +979,7 @@ func TestLogin_IPRateLimit_KeysOnProxyAppendedIP(t *testing.T) {
 		LoginLimiter: admin.NewRateLimiter(time.Minute, 100),
 		IPLimiter:    admin.NewRateLimiter(time.Minute, 3),
 		SessionTTL:   time.Hour,
+		ProxyHops:    1,
 	}
 	login := func(i int, proxyIP string) int {
 		r := newPOST(t, "/admin/login", fmt.Sprintf("email=ip%d@example.com&password=x", i))
@@ -906,5 +1025,31 @@ func TestRefund_rejects_when_refunded_total_changed_since_page_load(t *testing.T
 	}
 	if len(stripe.seqs) != 0 {
 		t.Fatalf("Stripeへ送った: %v", stripe.seqs)
+	}
+}
+
+// 中継が2段（CloudFrontとALB）なら、末尾（CloudFrontのIP）が同じでも末尾から2番目の利用者ごとに数える
+func TestLogin_IPRateLimit_HonorsProxyHops(t *testing.T) {
+	pool := requirePG(t)
+	q := sqlc.New(pool)
+	deps := &admin.Deps{
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Queries: q, Sessions: admin.NewPGSessionStore(q, idgen.NewDefault()),
+		IDs:          idgen.NewDefault(),
+		LoginLimiter: admin.NewRateLimiter(time.Minute, 100),
+		IPLimiter:    admin.NewRateLimiter(time.Minute, 1),
+		ProxyHops:    2,
+		SessionTTL:   time.Hour,
+	}
+	login := func(i int, clientIP string) int {
+		r := newPOST(t, "/admin/login", fmt.Sprintf("email=hop%d@example.com&password=x", i))
+		r.Header.Set("X-Forwarded-For", clientIP+", 130.176.0.1")
+		return recordAndCall(deps.Login, r).Code
+	}
+	if code := login(0, "198.51.100.7"); code == http.StatusTooManyRequests {
+		t.Fatalf("1回目で429になった")
+	}
+	if code := login(1, "198.51.100.8"); code == http.StatusTooManyRequests {
+		t.Fatalf("同じCloudFrontを通る別の利用者まで429になった")
 	}
 }

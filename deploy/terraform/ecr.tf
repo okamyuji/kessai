@@ -1,7 +1,9 @@
 # アプリのコンテナイメージ配置先
 resource "aws_ecr_repository" "app" {
-  name                 = "${var.app_name}"
+  name                 = "${var.app_name}-${var.environment}"
   image_tag_mutability = "MUTABLE"
+  # 既定ではイメージが残っているとdestroyで消さない。同じリポジトリを別の環境が参照していても消さないため
+  force_delete = var.ecr_force_delete
 
   image_scanning_configuration {
     scan_on_push = true

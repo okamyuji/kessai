@@ -13,6 +13,30 @@ type PaymentDetail struct {
 	Webhooks    []sqlc.WebhookEvent
 	Outbox      []sqlc.OutboxEvent
 	AuditLogs   []sqlc.AuditLog
+	Refunds     []sqlc.ListRefundAttemptsByPaymentRow
+}
+
+// RefundAttemptStatusLabel 返金の試行の状態を管理者向けの言葉にします。
+// 記帳するのはStripeで成功した返金だけなので、処理中の返金は返金累計に入っていないことが分かるようにする
+func RefundAttemptStatusLabel(s sqlc.RefundAttemptStatus) string {
+	switch s {
+	case sqlc.RefundAttemptStatusReserved:
+		return "送信中（結果待ち）"
+	case sqlc.RefundAttemptStatusProcessing:
+		return "Stripeで処理中（未記帳）"
+	case sqlc.RefundAttemptStatusSucceeded:
+		return "成功（記帳済み）"
+	case sqlc.RefundAttemptStatusFailed:
+		return "失敗"
+	}
+	return string(s)
+}
+
+func strOr(p *string, def string) string {
+	if p == nil {
+		return def
+	}
+	return *p
 }
 
 func (d PaymentDetail) refundable() bool {
@@ -76,6 +100,12 @@ templ PaymentDetailPage(br breaker.State, csrfToken string, d PaymentDetail) {
 			<tr class="border-b border-slate-200 text-left text-slate-500"><th class="px-4 py-2">日時（JST）</th><th class="px-4 py-2">勘定</th><th class="px-4 py-2">貸借</th><th class="px-4 py-2 text-right">金額</th></tr>
 			for _, e := range d.Ledger {
 				<tr class="border-b border-slate-100"><td class="px-4 py-2">{ jstTime(e.CreatedAt) }</td><td class="px-4 py-2">{ string(e.Account) }</td><td class="px-4 py-2">{ string(e.Side) }</td><td class="px-4 py-2 text-right">{ yen(e.AmountJpy) }</td></tr>
+			}
+		}
+		@detailSection("返金の試行") {
+			<tr class="border-b border-slate-200 text-left text-slate-500"><th class="px-4 py-2">連番</th><th class="px-4 py-2 text-right">金額</th><th class="px-4 py-2">状態</th><th class="px-4 py-2">Stripeのstatus</th><th class="px-4 py-2">理由</th><th class="px-4 py-2">操作者</th><th class="px-4 py-2">更新日時（JST）</th></tr>
+			for _, a := range d.Refunds {
+				<tr class="border-b border-slate-100"><td class="px-4 py-2">{ itoa(int64(a.Seq)) }</td><td class="px-4 py-2 text-right">{ yen(a.AmountJpy) }</td><td class="px-4 py-2">{ RefundAttemptStatusLabel(a.Status) }</td><td class="px-4 py-2 font-mono text-xs">{ strOr(a.StripeStatus, "-") }</td><td class="px-4 py-2">{ a.Reason }</td><td class="px-4 py-2">{ a.Actor }</td><td class="px-4 py-2">{ jstTime(a.UpdatedAt) }</td></tr>
 			}
 		}
 		@detailSection("関連イベント") {

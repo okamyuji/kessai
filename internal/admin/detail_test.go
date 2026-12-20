@@ -12,6 +12,7 @@ import (
 
 	"github.com/okamyuji/kessai/internal/payment/stripeclient"
 	"github.com/okamyuji/kessai/internal/platform/idgen"
+	"github.com/okamyuji/kessai/internal/platform/money"
 )
 
 // seedDetailRecords 決済に遷移履歴・台帳・Webhook・Outbox・監査ログを1件ずつ付ける。
@@ -173,5 +174,29 @@ func TestRefund_form_without_htmx_still_returns_json(t *testing.T) {
 	rr := recordAndCall(deps.Refund, r)
 	if rr.Code != 200 || !strings.Contains(rr.Body.String(), `"refunded_jpy":300`) {
 		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestDetail_shows_refund_webhooks_and_refund_attempts_with_stripe_status(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	paymentID, deps, _, s := setupCapturedPayment(t, ctx, pool)
+	s.createStatus = "pending"
+	res, err := deps.ExecuteRefund(ctx, paymentID, money.MustNew(300), "顧客の依頼", "admin-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(map[string]any{"data": map[string]any{"object": map[string]any{"id": res.StripeRef, "payment_intent": "pi_test"}}})
+	if _, err := pool.Exec(ctx, `INSERT INTO webhook_events (id, stripe_event_id, event_type, payload, status) VALUES ($1,'evt_refund_detail','refund.updated',$2,'processed')`,
+		idgen.NewDefault().New(), payload); err != nil {
+		t.Fatal(err)
+	}
+
+	body := recordAndCall(deps.Detail, detailRequest(paymentID)).Body.String()
+
+	for _, want := range []string{"evt_refund_detail", "refund.updated", "返金の試行", "Stripeで処理中", "pending", "顧客の依頼", "300円"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("%q が無い: %s", want, body)
+		}
 	}
 }

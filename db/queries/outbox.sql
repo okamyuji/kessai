@@ -12,6 +12,14 @@ ORDER BY next_attempt_at ASC
 LIMIT $1
 FOR UPDATE SKIP LOCKED;
 
+-- name: PeekPendingOutbox :many
+-- トランザクションの外で準備するために読む。ロックしないので、ほかのワーカーが処理中のイベントも返る
+SELECT id, event_type, payload
+FROM outbox_events
+WHERE status = 'pending' AND next_attempt_at <= now()
+ORDER BY next_attempt_at ASC
+LIMIT $1;
+
 -- name: MarkOutboxProcessing :exec
 UPDATE outbox_events SET status = 'processing' WHERE id = $1;
 
@@ -21,6 +29,12 @@ UPDATE outbox_events SET status = 'done', processed_at = now(), last_error = NUL
 -- name: RescheduleOutbox :exec
 UPDATE outbox_events
 SET status = 'pending', retry_count = retry_count + 1, next_attempt_at = $2, last_error = $3
+WHERE id = $1;
+
+-- name: DeferOutbox :exec
+-- 外部の一時的な失敗（Stripeの障害など）では再試行の回数を増やさずに後へ回す。回数で捨てると、障害が長引いたときに反映できなくなるため
+UPDATE outbox_events
+SET status = 'pending', next_attempt_at = $2, last_error = $3
 WHERE id = $1;
 
 -- name: MarkOutboxFailed :exec

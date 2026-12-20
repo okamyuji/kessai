@@ -26,6 +26,7 @@ type Config struct {
 	AdminEmail            string
 	AdminInitialPassword  string // 初期作成後は削除可能
 	SessionSigningKey     string
+	TrustedProxyHops      int // X-Forwarded-Forに値を足す信頼した中継の段数。ALBだけなら1、CloudFrontとALBなら2、中継なしなら0
 }
 
 // 例のファイル（.env.example、deploy/terraform の tfvars の例と README）に載せた鍵。
@@ -38,6 +39,14 @@ var exampleSessionSigningKeys = []string{
 
 // .env.example に載せた初期管理者パスワード。このまま起動すると、誰でも知っているパスワードの管理者が作られる
 const exampleAdminInitialPassword = "please-change-me"
+
+// terraformWebhookPlaceholder 同梱のTerraformの例の値。Stripeに送信先を登録する前の環境はこの値で起動する
+const terraformWebhookPlaceholder = "whsec_replace_me"
+
+// WebhookSecretPending 署名シークレットが例の値のままか。この間はWebhookを検証できないので購入を受け付けない
+func (c Config) WebhookSecretPending() bool {
+	return c.StripeWebhookSecret == terraformWebhookPlaceholder
+}
 
 // Load 環境変数から設定を読み込み、必須項目の欠落や不正値をまとめて返します。
 // 値そのものはエラーに含めません。
@@ -53,13 +62,13 @@ func Load() (Config, error) {
 		return v
 	}
 
-	getInt := func(key string, def int) int {
+	getInt := func(key string, def, minimum int) int {
 		raw := strings.TrimSpace(os.Getenv(key))
 		if raw == "" {
 			return def
 		}
 		n, err := strconv.Atoi(raw)
-		if err != nil || n <= 0 {
+		if err != nil || n < minimum {
 			invalid = append(invalid, key)
 			return def
 		}
@@ -75,11 +84,12 @@ func Load() (Config, error) {
 		StripeWebhookSecret:   get("STRIPE_WEBHOOK_SECRET", true),
 		StripeMockURL:         get("STRIPE_MOCK_URL", false),
 		CaptureMode:           firstNonEmpty(get("CAPTURE_MODE", false), "manual"),
-		CheckoutExpiryMinutes: getInt("CHECKOUT_EXPIRY_MINUTES", 60),
-		AuthExpiryDays:        getInt("AUTH_EXPIRY_DAYS", 21),
+		CheckoutExpiryMinutes: getInt("CHECKOUT_EXPIRY_MINUTES", 60, 1),
+		AuthExpiryDays:        getInt("AUTH_EXPIRY_DAYS", 21, 1),
 		AdminEmail:            get("ADMIN_EMAIL", true),
 		AdminInitialPassword:  get("ADMIN_INITIAL_PASSWORD", false), // 初期作成時のみ必須
 		SessionSigningKey:     get("SESSION_SIGNING_KEY", true),
+		TrustedProxyHops:      getInt("TRUSTED_PROXY_HOPS", 1, 0),
 	}
 
 	invalid = append(invalid, invalidValues(cfg)...)

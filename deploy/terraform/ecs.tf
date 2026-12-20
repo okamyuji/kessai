@@ -64,12 +64,13 @@ locals {
 
   # Secrets Manager から各キーを個別に環境変数へ写す
   secrets = [
-    { name = "DATABASE_URL",           valueFrom = "${aws_secretsmanager_secret.app.arn}:DATABASE_URL::" },
-    { name = "STRIPE_SECRET_KEY",      valueFrom = "${aws_secretsmanager_secret.app.arn}:STRIPE_SECRET_KEY::" },
+    { name = "DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.app.arn}:DATABASE_URL::" },
+    { name = "STRIPE_SECRET_KEY", valueFrom = "${aws_secretsmanager_secret.app.arn}:STRIPE_SECRET_KEY::" },
     { name = "STRIPE_PUBLISHABLE_KEY", valueFrom = "${aws_secretsmanager_secret.app.arn}:STRIPE_PUBLISHABLE_KEY::" },
-    { name = "STRIPE_WEBHOOK_SECRET",  valueFrom = "${aws_secretsmanager_secret.app.arn}:STRIPE_WEBHOOK_SECRET::" },
-    { name = "SESSION_SIGNING_KEY",    valueFrom = "${aws_secretsmanager_secret.app.arn}:SESSION_SIGNING_KEY::" },
-    { name = "ADMIN_EMAIL",            valueFrom = "${aws_secretsmanager_secret.app.arn}:ADMIN_EMAIL::" },
+    { name = "STRIPE_WEBHOOK_SECRET", valueFrom = "${aws_secretsmanager_secret.app.arn}:STRIPE_WEBHOOK_SECRET::" },
+    { name = "SESSION_SIGNING_KEY", valueFrom = "${aws_secretsmanager_secret.app.arn}:SESSION_SIGNING_KEY::" },
+    { name = "ADMIN_EMAIL", valueFrom = "${aws_secretsmanager_secret.app.arn}:ADMIN_EMAIL::" },
+    { name = "ADMIN_INITIAL_PASSWORD", valueFrom = "${aws_secretsmanager_secret.app.arn}:ADMIN_INITIAL_PASSWORD::" },
   ]
 }
 
@@ -88,16 +89,18 @@ resource "aws_ecs_task_definition" "app" {
   }
 
   container_definitions = jsonencode([{
-    name      = var.app_name
-    image     = local.image_uri
-    essential = true
+    name         = var.app_name
+    image        = local.image_uri
+    essential    = true
     portMappings = [{ containerPort = var.container_port, protocol = "tcp" }]
     environment = [
-      { name = "HTTP_ADDR",   value = "0.0.0.0:${var.container_port}" },
-      { name = "LOG_LEVEL",   value = "info" },
+      { name = "HTTP_ADDR", value = "0.0.0.0:${var.container_port}" },
+      { name = "LOG_LEVEL", value = "info" },
       { name = "CAPTURE_MODE", value = "manual" },
       { name = "CHECKOUT_EXPIRY_MINUTES", value = "60" },
       { name = "AUTH_EXPIRY_DAYS", value = "21" },
+      # CloudFrontとALBの2段がX-Forwarded-Forに値を足す
+      { name = "TRUSTED_PROXY_HOPS", value = "2" },
     ]
     secrets = local.secrets
     logConfiguration = {
@@ -131,11 +134,18 @@ resource "aws_ecs_service" "app" {
     assign_public_ip = var.enable_budget_mode
   }
 
+  # 起動に失敗し続けるデプロイを止め、直前の完了したデプロイへ戻す。初回のデプロイは戻る先がないのでFAILEDで止まる
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+
   load_balancer {
     target_group_arn = aws_lb_target_group.app.arn
     container_name   = var.app_name
     container_port   = var.container_port
   }
 
-  depends_on = [aws_lb_listener.http, aws_ecs_cluster_capacity_providers.main]
+  # 同じapplyでは秘密の値を先に更新する。新しいキーが無いまま起動に失敗し続けると、サーキットブレーカーが前のデプロイへ戻すため
+  depends_on = [aws_lb_listener_rule.from_cloudfront, aws_ecs_cluster_capacity_providers.main, aws_secretsmanager_secret_version.app]
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -81,32 +82,23 @@ func main() {
 	webhookRecv := webhook.New(lg, pool, q, idgen.NewDefault(), cfg.StripeWebhookSecret)
 	webhookRecv.AfterStore = func() { sseHub.Publish("webhook.received", "{}") }
 
-	// 初期管理者の作成（FR-D3）。ADMIN_EMAILとADMIN_INITIAL_PASSWORDが揃っていて未作成のときのみ作成
+	// 初期管理者の作成（FR-D3）。ADMIN_EMAILとADMIN_INITIAL_PASSWORDが揃っていて未作成のときのみ作成。
+	// 失敗したまま動くとヘルスチェックは通るのに誰もログインできないので、起動を止めて再起動で再試行させる
 	if err := admin.EnsureInitialAdmin(context.Background(), q, idgen.NewDefault(), cfg.AdminEmail, cfg.AdminInitialPassword); err != nil {
 		lg.Error("初期管理者の作成に失敗", "err", err)
+		os.Exit(1)
 	}
 
-	// Admin ハンドラ
-	adminDeps := &admin.Deps{
-		Logger: lg, Queries: q, Sessions: admin.NewPGSessionStore(q, idgen.NewDefault()),
-		IDs: idgen.NewDefault(), Stripe: sc, UseCase: uc, Store: store,
-		LoginLimiter: newLoginLimiter(),
-		IPLimiter:    newLoginIPLimiter(),
-		Breaker:      br,
-		SessionTTL:   12 * time.Hour,
-	}
+	c := core{lg: lg, q: q, sc: sc, uc: uc, store: store, br: br}
+	adminDeps := newAdminDeps(cfg, c)
 	adminMux := newAdminMux(adminDeps, sseHub.Handler)
-
-	deps := httpx.CheckoutDeps{
-		Logger: lg, Queries: q, UseCase: uc, Stripe: sc, IDGen: idgen.NewDefault(),
-		PubKey: cfg.StripePublishableKey, StripeMock: cfg.StripeMockURL != "", Tokusho: tokusho,
-		WebhookHandler: webhookRecv, AdminMux: adminMux,
-	}
-	handler := newPublicHandler(deps, []byte(cfg.SessionSigningKey))
+	handler := newPublicHandler(newCheckoutDeps(cfg, c, tokusho, webhookRecv, adminMux), []byte(cfg.SessionSigningKey))
 
 	// Outbox リレー・housekeeping を goroutine で起動
 	obxHandler := outboxhandler.New(q, uc, store, idgen.NewDefault(), lg)
+	obxHandler.Refunds = adminDeps
 	relay := outbox.New(pool, q, obxHandler.Handle, lg)
+	relay.Prepare = obxHandler.Prepare
 	// コミット後に通知する。コミット前だと、画面が取り直しても古い状態が見える
 	relay.AfterCommit = func() { sseHub.Publish("outbox.updated", "{}") }
 	hkRunner := housekeeping.New(q, &housekeeping.PoolAdapter{Pool: pool}, idgen.NewDefault(), lg,
@@ -143,23 +135,40 @@ func main() {
 	// 起動
 	shutdownCh := make(chan os.Signal, 1)
 	signal.Notify(shutdownCh, os.Interrupt, syscall.SIGTERM)
+	if cfg.WebhookSecretPending() {
+		lg.Warn("STRIPE_WEBHOOK_SECRETが例の値のままなので購入を受け付けない。Stripeに送信先を登録して署名シークレットを設定する")
+	}
+	lg.Info("listen", "addr", cfg.HTTPAddr)
+	if !serve(srv, lg, shutdownCh, bgCancel) {
+		os.Exit(1)
+	}
+}
+
+// serve 停止の合図か待ち受けの失敗まで待ち、裏の処理を止めてからグレースフルに停止します。
+// 待ち受けに失敗したときはfalseを返し、呼び出し側が0以外で終了できるようにします。
+func serve(srv *http.Server, lg *slog.Logger, shutdownCh <-chan os.Signal, stopBackground func()) bool {
+	listenFailed := make(chan struct{})
 	go func() {
-		lg.Info("listen", "addr", cfg.HTTPAddr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			lg.Error("listen失敗", "err", err)
-			shutdownCh <- syscall.SIGTERM
+			close(listenFailed)
 		}
 	}()
-	<-shutdownCh
+	ok := true
+	select {
+	case <-shutdownCh:
+	case <-listenFailed:
+		ok = false
+	}
 
-	// グレースフルシャットダウン
-	bgCancel()
+	stopBackground()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
 		lg.Error("shutdown失敗", "err", err)
 	}
 	lg.Info("stopped")
+	return ok
 }
 
 // runMigrations db/migrations をfile://で適用します。冪等（既適用ならNoChange）。
@@ -192,6 +201,37 @@ func runMigrations(dsn string, lg interface {
 
 // migrateDSN pgx形式 postgres://... はそのままgolang-migrateのpostgresドライバでも動きます
 func migrateDSN(dsn string) string { return dsn }
+
+// core 管理画面と購入画面のハンドラが共有する依存
+type core struct {
+	lg    *slog.Logger
+	q     *sqlc.Queries
+	sc    stripeclient.Client
+	uc    *payment.UseCase
+	store payment.Store
+	br    *breaker.Breaker
+}
+
+func newAdminDeps(cfg config.Config, c core) *admin.Deps {
+	return &admin.Deps{
+		Logger: c.lg, Queries: c.q, Sessions: admin.NewPGSessionStore(c.q, idgen.NewDefault()),
+		IDs: idgen.NewDefault(), Stripe: c.sc, UseCase: c.uc, Store: c.store,
+		LoginLimiter: newLoginLimiter(),
+		IPLimiter:    newLoginIPLimiter(),
+		ProxyHops:    cfg.TrustedProxyHops,
+		Breaker:      c.br,
+		SessionTTL:   12 * time.Hour,
+	}
+}
+
+func newCheckoutDeps(cfg config.Config, c core, tokusho templates.TokushoSnapshot, webhook, adminMux http.Handler) httpx.CheckoutDeps {
+	return httpx.CheckoutDeps{
+		Logger: c.lg, Queries: c.q, UseCase: c.uc, Stripe: c.sc, IDGen: idgen.NewDefault(),
+		PubKey: cfg.StripePublishableKey, StripeMock: cfg.StripeMockURL != "", Tokusho: tokusho,
+		WebhookHandler: webhook, AdminMux: adminMux,
+		ProxyHops: cfg.TrustedProxyHops, CheckoutClosed: cfg.WebhookSecretPending(),
+	}
+}
 
 // newAdminMux /admin 配下のルートを返します。ログイン画面以外はすべて RequireAuth を通します。
 func newAdminMux(d *admin.Deps, events http.HandlerFunc) *http.ServeMux {

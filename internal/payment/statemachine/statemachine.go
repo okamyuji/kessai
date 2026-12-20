@@ -35,6 +35,10 @@ const (
 	EventExpire             Event = "Expire"
 	EventRefundPartial      Event = "RefundPartial"
 	EventRefundFull         Event = "RefundFull"
+	// EventRefundRevertPartial 記帳済みの返金の取り消し後も返金累計が残る
+	EventRefundRevertPartial Event = "RefundRevertPartial"
+	// EventRefundRevertAll 記帳済みの返金の取り消しで返金累計が0になる
+	EventRefundRevertAll Event = "RefundRevertAll"
 )
 
 // AllStates 全状態を宣言順で返します（テスト網羅用）
@@ -50,13 +54,14 @@ func AllEvents() []Event {
 	return []Event{
 		EventAuthorizeSucceeded, EventAuthorizeFailed, EventCapture, EventCancel,
 		EventExpire, EventRefundPartial, EventRefundFull,
+		EventRefundRevertPartial, EventRefundRevertAll,
 	}
 }
 
 // TerminalStates 終端状態集合
 func TerminalStates() map[State]struct{} {
 	return map[State]struct{}{
-		StateCanceled: {}, StateExpired: {}, StateFailed: {}, StateRefunded: {},
+		StateCanceled: {}, StateExpired: {}, StateFailed: {},
 	}
 }
 
@@ -87,6 +92,12 @@ var table = map[transitionKey]State{
 	// partially_refundedから
 	{StatePartiallyRefunded, EventRefundPartial}: StatePartiallyRefunded,
 	{StatePartiallyRefunded, EventRefundFull}:    StateRefunded,
+
+	// 記帳済みの返金をStripeが失敗にしたときの取り消し
+	{StatePartiallyRefunded, EventRefundRevertPartial}: StatePartiallyRefunded,
+	{StatePartiallyRefunded, EventRefundRevertAll}:     StateCaptured,
+	{StateRefunded, EventRefundRevertPartial}:          StatePartiallyRefunded,
+	{StateRefunded, EventRefundRevertAll}:              StateCaptured,
 }
 
 // ErrInvalidTransition 許可されていない遷移

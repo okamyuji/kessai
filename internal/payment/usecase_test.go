@@ -60,6 +60,14 @@ func (*stubStripe) RetrievePaymentIntent(context.Context, string) (*stripeclient
 func (*stubStripe) CapturePaymentIntent(context.Context, stripeclient.CaptureRequest) (*stripeclient.Intent, error) {
 	return nil, nil
 }
+func (*stubStripe) ListRefunds(context.Context, string) ([]stripeclient.Refund, error) {
+	return nil, nil
+}
+
+func (*stubStripe) GetRefund(context.Context, string) (*stripeclient.Refund, error) {
+	return nil, nil
+}
+
 func (*stubStripe) Refund(context.Context, stripeclient.RefundRequest) (*stripeclient.Refund, error) {
 	return nil, nil
 }

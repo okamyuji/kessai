@@ -65,7 +65,7 @@ test.describe("admin console", () => {
     await page.locator("#refund-dialog").getByRole("button", { name: "実行する" }).click();
 
     await expect(page.locator("#refund-dialog")).not.toBeVisible();
-    await expect(page.getByRole("alert")).not.toBeEmpty();
+    await expect(page.getByRole("alert")).toContainText("返金額が残額を超える");
     await expect(page.locator("dd", { hasText: "partially_refunded" })).toBeVisible();
   });
 

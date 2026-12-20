@@ -57,10 +57,12 @@ const (
 	EventCapture EventKind = "capture"
 	// EventRefund 返金（返金/PSP未収金）
 	EventRefund EventKind = "refund"
+	// EventRefundReversal 記帳済みの返金の取り消し（PSP未収金/返金）
+	EventRefundReversal EventKind = "refund_reversal"
 )
 
 // AllEventKinds 台帳イベント全種別（テスト網羅用）
-func AllEventKinds() []EventKind { return []EventKind{EventCapture, EventRefund} }
+func AllEventKinds() []EventKind { return []EventKind{EventCapture, EventRefund, EventRefundReversal} }
 
 // ErrInvalidAmount 金額がゼロ
 var ErrInvalidAmount = errors.New("ledger: 金額はゼロより大きくなければならない")
@@ -167,6 +169,22 @@ func Invariant(entries []Entry) error {
 		}
 	}
 	return nil
+}
+
+// BuildRefundReversalTransfer 記帳済みの返金をStripeが失敗にしたときの逆仕訳。借方=PSP未収金 / 貸方=返金
+func BuildRefundReversalTransfer(paymentID string, seq int, amount money.JPY) (Transfer, error) {
+	refund, err := BuildRefundTransfer(paymentID, seq, amount)
+	if err != nil {
+		return Transfer{}, err
+	}
+	tid, err := DeriveTransferID(paymentID, EventRefundReversal, seq)
+	if err != nil {
+		return Transfer{}, err
+	}
+	debit, credit := refund.Credit, refund.Debit
+	debit.Side, credit.Side = SideDebit, SideCredit
+	debit.TransferID, credit.TransferID = tid, tid
+	return Transfer{ID: tid, Debit: debit, Credit: credit}, nil
 }
 
 func validateCommon(paymentID string, amount money.JPY) error {

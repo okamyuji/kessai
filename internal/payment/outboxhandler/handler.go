@@ -8,12 +8,16 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 
 	"github.com/jackc/pgx/v5"
+	stripe "github.com/stripe/stripe-go/v87"
 
 	"github.com/okamyuji/kessai/internal/ledger"
+	"github.com/okamyuji/kessai/internal/outbox"
 	"github.com/okamyuji/kessai/internal/payment"
 	"github.com/okamyuji/kessai/internal/payment/statemachine"
+	"github.com/okamyuji/kessai/internal/payment/stripeclient"
 	"github.com/okamyuji/kessai/internal/platform/idgen"
 	"github.com/okamyuji/kessai/internal/platform/money"
 	"github.com/okamyuji/kessai/internal/platform/sqlc"
@@ -26,6 +30,68 @@ type Handler struct {
 	Store   payment.Store
 	IDs     idgen.Generator
 	Logger  *slog.Logger
+	// Refunds 返金のWebhookを管理画面の返金の試行へ反映する。nilなら返金のWebhookはエラーにしてOutboxに残す
+	Refunds RefundSyncer
+}
+
+// RefundSyncer Stripeの返金を今の状態で読み直して、返金の試行と台帳に反映します。
+// FetchRefundはOutboxのトランザクションの外（Relay.Prepare）で呼び、ApplyPreparedはその結果をOutboxのトランザクションの中で書きます。
+// 同じバッチの前のイベントが決済の行をロックしていても、同じトランザクションなので待ち合いません
+type RefundSyncer interface {
+	FetchRefund(ctx context.Context, stripeRefundID string) (any, error)
+	ApplyPrepared(ctx context.Context, tx payment.TxStore, prepared any) error
+}
+
+// isRefundEvent 管理画面の返金の試行へ反映するイベント
+func isRefundEvent(eventType string) bool {
+	switch eventType {
+	case "refund.created", "refund.updated", "refund.failed":
+		return true
+	}
+	return false
+}
+
+type outboxMeta struct {
+	WebhookEventID string `json:"webhook_event_id"`
+	StripeEventID  string `json:"stripe_event_id"`
+}
+
+// Prepare 返金のイベントだけ、Outboxのトランザクションを開く前にStripeから返金を読みます。outbox.Relay.Prepareに渡します
+func (h *Handler) Prepare(ctx context.Context, evt sqlc.PeekPendingOutboxRow) (any, error) {
+	if !isRefundEvent(evt.EventType) {
+		return nil, nil
+	}
+	var meta outboxMeta
+	if err := json.Unmarshal(evt.Payload, &meta); err != nil {
+		return nil, fmt.Errorf("outboxhandler: payload parse: %w", err)
+	}
+	event, err := findWebhookPayload(ctx, h.Queries, meta.StripeEventID)
+	if err != nil {
+		return nil, err
+	}
+	id, err := refundID(event)
+	if err != nil {
+		return nil, err
+	}
+	if h.Refunds == nil {
+		return nil, fmt.Errorf("outboxhandler: 返金の反映先が未設定: %s", id)
+	}
+	v, err := h.Refunds.FetchRefund(ctx, id)
+	if err != nil && h.retryLater(err) {
+		return nil, fmt.Errorf("%w: %w", outbox.ErrRetryLater, err)
+	}
+	return v, err
+}
+
+// retryLater Stripeの障害や通信の失敗のように、時間を置けば読めるはずの失敗。回数で捨てると、記帳済みの返金の取り消しを反映できなくなる。
+// APIキーの失効や権限の不足（401、403）も、キーを直せば読めるので待つ。待つ間は警告を出し続け、運用者が気づけるようにする
+func (h *Handler) retryLater(err error) bool {
+	var se *stripe.Error
+	if errors.As(err, &se) && (se.HTTPStatusCode == http.StatusUnauthorized || se.HTTPStatusCode == http.StatusForbidden) {
+		h.Logger.Warn("StripeのAPIキーか権限の誤りで返金を読めない。キーを直すまで返金の反映を待つ", "status", se.HTTPStatusCode)
+		return true
+	}
+	return errors.Is(err, stripeclient.ErrPSPUnavailable) || !stripeclient.Rejected(err)
 }
 
 // New Handlerを構築します
@@ -37,10 +103,7 @@ func New(q *sqlc.Queries, uc *payment.UseCase, store payment.Store, ids idgen.Ge
 // event_type はStripeイベント種別（例: payment_intent.succeeded）、
 // payload は {"webhook_event_id":..., "stripe_event_id":...} のJSON。
 func (h *Handler) Handle(ctx context.Context, tx pgx.Tx, evt sqlc.FetchPendingOutboxRow) error {
-	var meta struct {
-		WebhookEventID string `json:"webhook_event_id"`
-		StripeEventID  string `json:"stripe_event_id"`
-	}
+	var meta outboxMeta
 	if err := json.Unmarshal(evt.Payload, &meta); err != nil {
 		return fmt.Errorf("outboxhandler: payload parse: %w", err)
 	}
@@ -55,21 +118,12 @@ func (h *Handler) Handle(ctx context.Context, tx pgx.Tx, evt sqlc.FetchPendingOu
 
 // process Stripeイベントに対応する決済の状態遷移と記帳を行います。
 func (h *Handler) process(ctx context.Context, tx pgx.Tx, eventType, stripeEventID string) error {
-	whRow, err := h.Queries.WithTx(tx).ListWebhookEvents(ctx, 1000) // 少数件想定
+	if isRefundEvent(eventType) {
+		return h.applyRefund(ctx, tx)
+	}
+	payment, err := findWebhookPayload(ctx, h.Queries.WithTx(tx), stripeEventID)
 	if err != nil {
-		return fmt.Errorf("list webhook: %w", err)
-	}
-	var payment map[string]any
-	for _, r := range whRow {
-		if r.StripeEventID == stripeEventID {
-			if err := json.Unmarshal(r.Payload, &payment); err != nil {
-				return fmt.Errorf("payload: %w", err)
-			}
-			break
-		}
-	}
-	if payment == nil {
-		return errors.New("outboxhandler: 対応するwebhook_event未検出")
+		return err
 	}
 	// stripe event.data.object.id, event.data.object.amount 等を安全に抜く
 	piID, amount, err := extractIntent(payment)
@@ -88,6 +142,41 @@ func (h *Handler) process(ctx context.Context, tx pgx.Tx, eventType, stripeEvent
 	}
 	paymentID := rows[0]
 	return h.applyByEventType(ctx, tx, paymentID, eventType, amount)
+}
+
+// findWebhookPayload Stripeイベントの本文をwebhook_eventsから探します
+func findWebhookPayload(ctx context.Context, q *sqlc.Queries, stripeEventID string) (map[string]any, error) {
+	raw, err := q.GetWebhookPayloadByStripeEventID(ctx, stripeEventID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errors.New("outboxhandler: 対応するwebhook_event未検出")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("webhook: %w", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, fmt.Errorf("payload: %w", err)
+	}
+	return payload, nil
+}
+
+func refundID(event map[string]any) (string, error) {
+	data, _ := event["data"].(map[string]any)
+	obj, _ := data["object"].(map[string]any)
+	id, _ := obj["id"].(string)
+	if id == "" {
+		return "", errors.New("outboxhandler: 返金ID未検出")
+	}
+	return id, nil
+}
+
+// applyRefund Prepareで読んだ返金を返金の試行へ反映します。失敗すればエラーを返し、Outboxが再試行します
+func (h *Handler) applyRefund(ctx context.Context, tx pgx.Tx) error {
+	v, err := outbox.Prepared(ctx)
+	if err != nil {
+		return err
+	}
+	return h.Refunds.ApplyPrepared(ctx, &pgxTxStore{tx: tx, q: h.Queries.WithTx(tx)}, v)
 }
 
 // applyByEventType Stripeイベント種別ごとに遷移＋記帳
