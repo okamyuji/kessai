@@ -345,7 +345,7 @@ func (d *Deps) applyStripeStatus(ctx context.Context, attemptID string, obs Obse
 }
 
 // applyInTx 試行をStripeの返金のstatusに合わせます。記帳するのはsucceededの間だけで、
-// 記帳済みの返金がsucceededでなくなれば逆仕訳で取り消します。失敗にした試行は終わりの状態なので変えません。
+// 記帳済みの返金がsucceededでなくなれば逆仕訳で取り消します。失敗にした試行は、返金IDの無いものを除いて終わりの状態なので変えません。
 // 反映済みのstatusより前に読み始めたstatusは古いので反映しません。作成の応答は作成時点のstatusで、
 // 冪等キーの再試行にもStripeは最初の応答を返すため、先に届いたWebhookの記帳を取り消さないようにするためです。
 // 決済と試行をロックし、試行の更新・記帳・返金累計・状態遷移・監査ログをtxの中で書きます。
@@ -368,13 +368,9 @@ func (d *Deps) applyInTx(ctx context.Context, tx payment.TxStore, attemptID stri
 			return nil, "", err
 		}
 	}
-	switch {
-	case att.Status == sqlc.RefundAttemptStatusFailed:
+	if d.keepAttempt(att, obs) {
 		target = att.Status
-	case att.StripeObservedAt.Valid && obs.ObservedAt.Before(att.StripeObservedAt.Time):
-		d.Logger.Info("反映済みより古い返金のstatusのため反映しない", "attempt_id", att.ID, "stripe_status", stripeStatus)
-		target = att.Status
-	default:
+	} else {
 		if stripeRefundID != "" {
 			att.StripeRefundID = &stripeRefundID
 		}
@@ -394,6 +390,19 @@ func (d *Deps) applyInTx(ctx context.Context, tx payment.TxStore, attemptID stri
 		PaymentID: att.PaymentID, State: string(cur.State), RefundedJPY: cur.RefundedJpy, StripeRef: ref,
 		Processing: target == sqlc.RefundAttemptStatusProcessing,
 	}, target, nil
+}
+
+// keepAttempt 読んだstatusを反映せずに試行を今のまま残すか。終わりの状態の失敗と、反映済みより古い読み取りは反映しない
+func (d *Deps) keepAttempt(att sqlc.LockRefundAttemptRow, obs ObservedRefund) bool {
+	switch {
+	// 返金IDの無い失敗は「一覧になかった」という判定なので、送信が照合より遅れて届けば、試行IDの合う実在の返金で確定し直す
+	case att.Status == sqlc.RefundAttemptStatusFailed && (att.StripeRefundID != nil || obs.Refund == nil):
+		return true
+	case att.StripeObservedAt.Valid && obs.ObservedAt.Before(att.StripeObservedAt.Time):
+		d.Logger.Info("反映済みより古い返金のstatusのため反映しない", "attempt_id", att.ID)
+		return true
+	}
+	return false
 }
 
 // matchAttempt Stripeの返金が試行のものかを、返金ID・PaymentIntent・金額で確かめます。

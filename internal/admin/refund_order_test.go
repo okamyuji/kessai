@@ -154,3 +154,31 @@ func TestObserveRefund_records_db_time_from_before_reading_stripe(t *testing.T) 
 		t.Fatalf("記録した時刻=%v が読み取り中の時刻=%v より前でない", obs.ObservedAt, duringRead)
 	}
 }
+
+func TestSyncRefund_books_refund_whose_send_was_delayed_after_attempt_was_marked_failed(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	paymentID, deps, _, s := setupCapturedPayment(t, ctx, pool)
+	s.err = errConnReset
+	if _, err := deps.ExecuteRefund(ctx, paymentID, money.MustNew(300), "先行", "admin-1"); err == nil {
+		t.Fatal("結果不明なのにエラーにならなかった")
+	}
+	s.err = nil
+	ageAttempts(t, pool, paymentID)
+	if _, err := deps.ExecuteRefund(ctx, paymentID, money.MustNew(300), "後続", "admin-2"); err != nil {
+		t.Fatalf("後続の返金: %v", err)
+	}
+	var firstID string
+	if err := pool.QueryRow(ctx, `SELECT id FROM refund_attempts WHERE payment_id = $1 AND seq = 1`, paymentID).Scan(&firstID); err != nil {
+		t.Fatal(err)
+	}
+	delayed := stripeclient.Refund{ID: "re_delayed", Status: "succeeded", AmountJPY: 300, PaymentIntentID: "pi_test", AttemptID: firstID}
+	s.created = append(s.created, delayed)
+
+	err := deps.SyncRefund(ctx, delayed.ID)
+
+	if err != nil {
+		t.Fatalf("SyncRefund: %v", err)
+	}
+	assertRefundLedger(t, pool, paymentID, 2, 0, "partially_refunded", 600)
+}

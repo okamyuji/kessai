@@ -77,14 +77,15 @@ aws ecs describe-services --cluster "$(terraform output -raw cluster_name)" --se
 
 ## 撤退
 
-ECRリポジトリは既定ではイメージが残っていると削除しないので、先にイメージを消してから `terraform destroy` を実行します。1回に消せるのは100件までなので、空になるまで繰り返します。
+ECRリポジトリは既定ではイメージが残っていると削除しないので、先にイメージを消してから `terraform destroy` を実行します。1回に消せるのは100件までなので、空になるまで繰り返します。削除の権限が無いなどで削除に失敗したら、繰り返しを止めて `terraform destroy` に進みません。
 
 ```bash
 REPO=$(terraform output -raw ecr_repository_name)
-while IDS=$(aws ecr list-images --repository-name "$REPO" --max-items 100 --query 'imageIds' --output json) && [ "$IDS" != "[]" ]; do
-  aws ecr batch-delete-image --repository-name "$REPO" --image-ids "$IDS" > /dev/null
-done
-terraform destroy
+(
+  while IDS=$(aws ecr list-images --repository-name "$REPO" --max-items 100 --query 'imageIds' --output json) && [ "$IDS" != "[]" ]; do
+    aws ecr batch-delete-image --repository-name "$REPO" --image-ids "$IDS" > /dev/null || exit 1
+  done
+) && terraform destroy
 ```
 
 イメージごと消してよい使い方なら、`terraform.tfvars` に `ecr_force_delete = true` を書いて反映しておくと、`terraform destroy` だけで消えます。
