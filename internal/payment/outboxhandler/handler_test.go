@@ -446,6 +446,8 @@ func TestHandle_does_not_count_transient_stripe_read_failure_toward_giving_up(t 
 	}{
 		"ブレーカーがOpen": {stripeclient.ErrPSPUnavailable, 0},
 		"通信の失敗":      {errors.New("connection reset by peer"), 0},
+		"APIキーの誤り":   {&stripe.Error{HTTPStatusCode: 401}, 0},
+		"権限の不足":      {&stripe.Error{HTTPStatusCode: 403}, 0},
 		"Stripeが拒否":  {&stripe.Error{HTTPStatusCode: 404}, 1},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -1,7 +1,7 @@
 // Package outbox Transactional Outbox パターンのリレーワーカー実装です（ADR-0009）。
 // SELECT FOR UPDATE SKIP LOCKED でイベントを取り出し、Handler に渡します。
 // Handler が nil を返せば done、error を返せば指数バックオフでリスケ、
-// 上限到達で failed とします（03-basic-design 4.3節）。
+// 上限到達で failed とします。ErrRetryLater を包んだ error は回数に数えずにリスケします（03-basic-design 4.3節）。
 package outbox
 
 import (

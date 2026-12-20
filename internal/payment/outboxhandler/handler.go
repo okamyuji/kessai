@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 
 	"github.com/jackc/pgx/v5"
+	stripe "github.com/stripe/stripe-go/v87"
 
 	"github.com/okamyuji/kessai/internal/ledger"
 	"github.com/okamyuji/kessai/internal/outbox"
@@ -75,14 +77,20 @@ func (h *Handler) Prepare(ctx context.Context, evt sqlc.PeekPendingOutboxRow) (a
 		return nil, fmt.Errorf("outboxhandler: 返金の反映先が未設定: %s", id)
 	}
 	v, err := h.Refunds.FetchRefund(ctx, id)
-	if err != nil && retryLater(err) {
+	if err != nil && h.retryLater(err) {
 		return nil, fmt.Errorf("%w: %w", outbox.ErrRetryLater, err)
 	}
 	return v, err
 }
 
-// retryLater Stripeの障害や通信の失敗のように、時間を置けば読めるはずの失敗。回数で捨てると、記帳済みの返金の取り消しを反映できなくなる
-func retryLater(err error) bool {
+// retryLater Stripeの障害や通信の失敗のように、時間を置けば読めるはずの失敗。回数で捨てると、記帳済みの返金の取り消しを反映できなくなる。
+// APIキーの失効や権限の不足（401、403）も、キーを直せば読めるので待つ。待つ間は警告を出し続け、運用者が気づけるようにする
+func (h *Handler) retryLater(err error) bool {
+	var se *stripe.Error
+	if errors.As(err, &se) && (se.HTTPStatusCode == http.StatusUnauthorized || se.HTTPStatusCode == http.StatusForbidden) {
+		h.Logger.Warn("StripeのAPIキーか権限の誤りで返金を読めない。キーを直すまで返金の反映を待つ", "status", se.HTTPStatusCode)
+		return true
+	}
 	return errors.Is(err, stripeclient.ErrPSPUnavailable) || !stripeclient.Rejected(err)
 }
 

@@ -97,6 +97,8 @@ type stubStripeRefund struct {
 	onList func()
 	// afterSuccess Stripe成功を返す直前に呼ぶ（ブラウザ切断の再現用）
 	afterSuccess func()
+	// onGet 返金を取り直す直前に呼ぶ
+	onGet func()
 	// during Stripeの呼び出し中に呼ぶ。そのあと渡されたctxが取り消されていれば、stripe-goと同じくctxのエラーを返す
 	during func()
 }
@@ -177,6 +179,9 @@ func (s *stubStripeRefund) ListRefunds(context.Context, string) ([]stripeclient.
 }
 
 func (s *stubStripeRefund) GetRefund(_ context.Context, id string) (*stripeclient.Refund, error) {
+	if s.onGet != nil {
+		s.onGet()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, rf := range s.created {

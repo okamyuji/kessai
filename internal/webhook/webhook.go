@@ -52,10 +52,14 @@ func New(logger *slog.Logger, pool Pool, q *sqlc.Queries, ids idgen.Generator, s
 	}
 }
 
+// MaxBodyBytes Webhookの本文の上限。署名を確かめる前に読むので、上限が無いと巨大な本文でメモリを使い切られる。
+// Stripeのイベントはこれより十分に小さい
+const MaxBodyBytes = 1 << 20
+
 // ServeHTTP Stripe Webhookエンドポイント。生ボディで署名を検証し、
 // stripe_event_id の一意制約で再配信を冪等化し、Outboxへ処理を委譲します。
 func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	body, err := io.ReadAll(req.Body)
+	body, err := io.ReadAll(http.MaxBytesReader(w, req.Body, MaxBodyBytes))
 	if err != nil {
 		problem.Validation("body読取失敗").Write(w, r.Logger)
 		return

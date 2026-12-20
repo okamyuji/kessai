@@ -3,6 +3,7 @@ package admin_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/okamyuji/kessai/internal/admin"
 	"github.com/okamyuji/kessai/internal/payment/stripeclient"
@@ -129,5 +130,27 @@ func TestApplyPrepared_rejects_value_that_is_not_a_refund_read_from_stripe(t *te
 				t.Fatal("読んでいない返金を受け付けた")
 			}
 		})
+	}
+}
+
+func TestObserveRefund_records_db_time_from_before_reading_stripe(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	paymentID, deps, _, s := setupCapturedPayment(t, ctx, pool)
+	ref := refundThen(t, deps, s, paymentID, 300, "pending", "pending")
+	var duringRead time.Time
+	s.onGet = func() {
+		if err := pool.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&duringRead); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	obs, err := deps.ObserveRefund(ctx, ref)
+
+	if err != nil {
+		t.Fatalf("ObserveRefund: %v", err)
+	}
+	if !obs.ObservedAt.Before(duringRead) {
+		t.Fatalf("記録した時刻=%v が読み取り中の時刻=%v より前でない", obs.ObservedAt, duringRead)
 	}
 }

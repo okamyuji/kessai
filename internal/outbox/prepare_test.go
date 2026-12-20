@@ -171,6 +171,13 @@ func TestRunOnce_does_not_count_retry_later_errors_toward_failure(t *testing.T) 
 		}
 	}
 	assertOutboxStatus(t, ctx, q, id, sqlc.OutboxStatusPending, 0)
+	var lastError *string
+	if err := pool.QueryRow(ctx, `SELECT last_error FROM outbox_events WHERE id = $1`, id).Scan(&lastError); err != nil || lastError == nil {
+		t.Fatalf("last_error=%v err=%v: 後へ回していない", lastError, err)
+	}
+	if len(backoffArgs) == 0 {
+		t.Fatal("次の時刻を決めていない")
+	}
 	for _, n := range backoffArgs {
 		if n != 1 {
 			t.Fatalf("Backoffに渡した回数=%v want すべて1", backoffArgs)

@@ -311,3 +311,30 @@ func TestWebhook_StripsClientSecretFromStoredPayload(t *testing.T) {
 		t.Fatalf("payload=%s", stored)
 	}
 }
+
+func TestWebhook_rejects_body_over_limit_before_verifying_signature(t *testing.T) {
+	pool := requirePG(t)
+	for name, tc := range map[string]struct {
+		size       int
+		wantVerify bool
+	}{
+		"上限ちょうど":  {webhook.MaxBodyBytes, true},
+		"上限を1超える": {webhook.MaxBodyBytes + 1, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			verified := false
+			r := newRecv(t, pool, func(_ []byte, _, _ string) (stripe.Event, error) {
+				verified = true
+				return stripe.Event{}, errors.New("bad signature")
+			})
+			req := httptest.NewRequest("POST", "/webhooks/stripe", bytes.NewReader(bytes.Repeat([]byte("a"), tc.size)))
+			rec := httptest.NewRecorder()
+
+			r.ServeHTTP(rec, req)
+
+			if rec.Code != 400 || verified != tc.wantVerify {
+				t.Fatalf("status=%d verified=%v want 400/%v", rec.Code, verified, tc.wantVerify)
+			}
+		})
+	}
+}

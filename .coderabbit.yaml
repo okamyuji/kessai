@@ -16,7 +16,7 @@ reviews:
         決定済みの設計として扱い、再提案しないこと。
         - 管理画面のキャプチャと返金は、Stripeを同期で呼ぶ（ADR-0018）。ブレーカーがOpenなら503を返す。
         - 返金は管理画面からだけ行い、Stripeダッシュボードからの返金は対象外とする。charge.refundedは購読せず、試行IDのメタデータがない返金のイベントは反映しない（docs/03-basic-design.md 2.1.1）。
-        - 返金はStripeを呼ぶ前に試行（refund_attempts）として記録し、Stripeの返金のstatusに合わせて確定する。記帳するのはsucceededの間だけで、pendingとrequires_actionは記帳せずに残し、その決済の次の返金を409で止める。記帳済みの返金がsucceededでなくなれば逆仕訳で取り消す。refund.updatedとrefund.failedのWebhookは、Stripeから返金を取り直した今のstatusで反映する（ADR-0020）。
+        - 返金はStripeを呼ぶ前に試行（refund_attempts）として記録し、Stripeの返金のstatusに合わせて確定する。記帳するのはsucceededの間だけで、pendingとrequires_actionは記帳せずに残し、その決済の次の返金を409で止める。記帳済みの返金がsucceededでなくなれば逆仕訳で取り消す。refund.created、refund.updated、refund.failedのWebhookは、Stripeから返金を取り直した今のstatusで反映する（ADR-0020）。
         - セッションとCSRFのCookieは常にSecure、HttpOnly、SameSite=Laxを付ける。ブラウザは http://127.0.0.1 と http://localhost を安全なコンテキストとして扱うので、ローカル環境の開発もhttpのまま動く。Secureを外す設定は設けない。
         - 起動時にADMIN_EMAILの管理者がDBにおらずADMIN_INITIAL_PASSWORDも空なら、起動を止める。ほかの管理者がいても止める。判定はADMIN_EMAILの行の有無だけで行う。
         受け入れたリスクとして扱い、指摘しないこと（店舗1つと管理者数名の規模を前提にする）。
