@@ -14,6 +14,7 @@ reviews:
         - 返金は管理画面からだけ行い、Stripeダッシュボードからの返金は対象外とする。charge.refundedは購読せず、決済詳細にChargeのイベントを紐づけない（docs/03-basic-design.md 2.1.1）。
         - セッションとCSRFのCookieは常にSecure、HttpOnly、SameSite=Laxを付ける。ブラウザは http://127.0.0.1 と http://localhost を安全なコンテキストとして扱うので、ローカル環境の開発もhttpのまま動く。Secureを外す設定は設けない。
         - 起動時にADMIN_EMAILの管理者がDBにおらずADMIN_INITIAL_PASSWORDも空なら、起動を止める。ほかの管理者がいても止める。判定はADMIN_EMAILの行の有無だけで行う。
+        - Stripeで成立しDBへの反映に失敗した返金は、画面の返金累計に出ない。冪等キーが消えた（少なくとも24時間）後に事情を知らない管理者が操作し直すと、Stripeで新しい返金になる。Stripe成功直後のDB失敗と24時間後の再操作が重なったときだけ起きるため、Stripeを呼ぶ前に返金を仮に記録する状態は足さない。再実行の手順はdocs/03-basic-design.mdの返金の節に書く。
         受け入れたリスクとして扱い、指摘しないこと（店舗1つと管理者数名の規模を前提にする）。
         - 返金理由の長さに上限を設けない。送れるのはログイン済みの管理者だけで、Goのフォームの上限（10MiB）で止まる。
         - 決済詳細の照会（webhook_eventsのpayloadのJSON式、audit_logsのsubject）に索引を作らない。件数が店舗1つの規模にとどまるため。
@@ -58,6 +59,7 @@ reviews:
       instructions: |
         決定済みの設計として扱い、再提案しないこと（ADR-0017、ADR-0019）。
         - ブラウザとStripeのWebhookはCloudFrontの既定のドメイン（HTTPS）を使い、独自ドメインとACMは使わない。
+        - admin_initial_passwordは必須の変数で、タスク定義は常にSecrets Managerのキーを参照する。初期管理者を作った後も値は残し、削除できる入力にはしない。
         - ALBはHTTPだけで、CloudFrontのプレフィックスリストからの受信と、X-Origin-Verifyヘッダが一致する要求だけを転送する。
         - アプリはTRUSTED_PROXY_HOPS=2で、X-Forwarded-Forの末尾から2番目を送信元IPアドレスにする。
         受け入れたリスクとして扱い、指摘しないこと。
@@ -67,4 +69,5 @@ reviews:
         - 新しく作る環境では、ECSを起動してからWebhookの送信先を登録し署名シークレットを反映するまでの間、購入は開始できるがWebhookは署名不一致で拒否される。構築中に購入しない前提で、反映前に購入を止める仕組みは入れない。
         - ECRリポジトリはforce_deleteで、destroyは残ったイメージも消す。別の環境がcontainer_imageで同じリポジトリを参照する共有の使い方は想定しない。
         - 切り戻しは入口（ALBの受信制限とX-Origin-Verify）とTRUSTED_PROXY_HOPSを同じapplyで戻す前提とする。入口だけを戻してTRUSTED_PROXY_HOPS=2のタスクが残ると、直接の要求では利用者が書いた値を送信元に使い、IP別の回数制限が弱まる。今の入口制限が残る限り起きず、本番の運用もまだ無いため、別々に戻したときの検出は入れない。
+        - CloudFrontを外して旧ALBへ切り戻すとき、手動で登録したStripeの送信先と署名シークレットは自動では戻らない。本番の運用はまだ無く、切り戻すときは運用者が送信先を戻し、未処理のイベントをStripeの配信履歴と照合する前提とする。
         - 稼働中のHTTPだけの旧構成にapplyすると、ALBの既定の転送が403に変わり、CloudFrontの準備やStripeの送信先の切り替えより先に旧い入口が閉じる。本番の運用はまだ無く、新しく作る環境では起きないので、新旧の入口を並べて切り替える手順は入れない。

@@ -61,7 +61,7 @@ aws ecs update-service --cluster $(terraform output -raw cluster_name) --service
 
 署名シークレットはStripeが送信先ごとに発行するので、送信先を登録するまで分かりません。applyの後に再デプロイが要るのは、タスクが起動時にSecrets Managerから値を読み、再デプロイしないと古い値で署名を検証してWebhookを拒否するためです。
 
-管理画面は `$(terraform output -raw app_url)/admin/login` からログインします。`admin_email` の管理者がDBにいなかった場合は、起動時にその管理者が作られるので `admin_initial_password` でログインします。すでにいた場合はパスワードを更新しないので、それまでのパスワードを使ってください。セッションのCookieにはSecureが付くので、HTTPSのCloudFrontを通す必要があります。ALBのURLへ直接つないでも、セキュリティグループが受け付けないので応答はありません。
+管理画面は `$(terraform output -raw app_url)/admin/login` からログインします。`admin_email` の管理者がDBにいなかった場合は、起動時にその管理者が作られるので `admin_initial_password` でログインします。すでにいた場合はパスワードを更新しないので、それまでのパスワードを使ってください。`admin_initial_password` は必須の変数で、タスク定義が常に参照するので、管理者を作った後も `terraform.tfvars` から消さないでください。値を変えても既存の管理者のパスワードは変わらず、stateに残った以前の値も消えません。セッションのCookieにはSecureが付くので、HTTPSのCloudFrontを通す必要があります。ALBのURLへ直接つないでも、セキュリティグループが受け付けないので応答はありません。
 
 アプリはX-Forwarded-Forの末尾から2番目（CloudFrontが足した利用者のIPアドレス）を回数制限の鍵にします（タスク定義の `TRUSTED_PROXY_HOPS=2`）。
 
