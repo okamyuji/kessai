@@ -31,6 +31,12 @@ UPDATE outbox_events
 SET status = 'pending', retry_count = retry_count + 1, next_attempt_at = $2, last_error = $3
 WHERE id = $1;
 
+-- name: DeferOutbox :exec
+-- 外部の一時的な失敗（Stripeの障害など）では再試行の回数を増やさずに後へ回す。回数で捨てると、障害が長引いたときに反映できなくなるため
+UPDATE outbox_events
+SET status = 'pending', next_attempt_at = $2, last_error = $3
+WHERE id = $1;
+
 -- name: MarkOutboxFailed :exec
 -- Webhook由来のイベントなら、対応するwebhook_eventsも同じ文でfailedにする。
 WITH failed AS (

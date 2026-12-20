@@ -30,14 +30,15 @@ FROM refund_attempts
 WHERE id = $1;
 
 -- name: LockRefundAttempt :one
-SELECT id, payment_id, seq, amount_jpy, reason, actor, status, stripe_refund_id, stripe_status
+SELECT id, payment_id, seq, amount_jpy, reason, actor, status, stripe_refund_id, stripe_status, stripe_observed_at
 FROM refund_attempts
 WHERE id = $1
 FOR UPDATE;
 
 -- name: UpdateRefundAttempt :exec
 UPDATE refund_attempts
-SET status = $2, stripe_refund_id = COALESCE($3, stripe_refund_id), stripe_status = $4, updated_at = now()
+SET status = $2, stripe_refund_id = COALESCE($3, stripe_refund_id), stripe_status = $4,
+    stripe_observed_at = $5, updated_at = now()
 WHERE id = $1;
 
 -- name: NextRefundTransferSeqs :one
@@ -52,3 +53,7 @@ SELECT id, seq, amount_jpy, reason, actor, status, stripe_refund_id, stripe_stat
 FROM refund_attempts
 WHERE payment_id = $1
 ORDER BY seq;
+
+-- name: DBClock :one
+-- Stripeを読み始める前の時刻。複数のタスクの時計のずれに左右されないよう、DBの時計で比べる
+SELECT clock_timestamp()::timestamptz AS now;

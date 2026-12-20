@@ -9,6 +9,17 @@ import (
 	"context"
 )
 
+const getWebhookPayloadByStripeEventID = `-- name: GetWebhookPayloadByStripeEventID :one
+SELECT payload FROM webhook_events WHERE stripe_event_id = $1
+`
+
+func (q *Queries) GetWebhookPayloadByStripeEventID(ctx context.Context, stripeEventID string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getWebhookPayloadByStripeEventID, stripeEventID)
+	var payload []byte
+	err := row.Scan(&payload)
+	return payload, err
+}
+
 const listWebhookEvents = `-- name: ListWebhookEvents :many
 SELECT id, stripe_event_id, event_type, payload, status, received_at, processed_at
 FROM webhook_events

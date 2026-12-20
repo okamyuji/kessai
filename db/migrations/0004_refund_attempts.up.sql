@@ -14,6 +14,8 @@ CREATE TABLE refund_attempts (
     status           refund_attempt_status NOT NULL DEFAULT 'reserved',
     stripe_refund_id TEXT UNIQUE,
     stripe_status    TEXT,
+    -- stripe_statusを読み始めた時刻。これより前に読み始めた応答やWebhookのstatusは古いので反映しない
+    stripe_observed_at TIMESTAMPTZ,
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (payment_id, seq)

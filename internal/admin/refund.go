@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/okamyuji/kessai/internal/ledger"
 	"github.com/okamyuji/kessai/internal/payment"
@@ -156,6 +157,10 @@ func checkRefundable(pay sqlc.LockPaymentForRefundRow, shown *int64, amount mone
 // Stripeが返金を作らなかったと分かるときは試行を失敗にします。分からないときは送信前のまま残し、
 // 待ち時間の後の操作でresolveOpenAttemptが照合します。
 func (d *Deps) sendRefund(ctx context.Context, att *refundAttempt) (*RefundResult, error) {
+	observedAt, err := d.dbClock(ctx)
+	if err != nil {
+		return nil, err
+	}
 	rf, err := d.Stripe.Refund(ctx, stripeclient.RefundRequest{
 		IdempotencyMaster: att.paymentID,
 		PaymentIntentID:   att.paymentIntentID,
@@ -166,13 +171,13 @@ func (d *Deps) sendRefund(ctx context.Context, att *refundAttempt) (*RefundResul
 	})
 	if err != nil {
 		if stripeclient.Rejected(err) {
-			_, _, markErr := d.applyStripeStatus(ctx, att.id, "", "")
+			_, _, markErr := d.applyStripeStatus(ctx, att.id, ObservedRefund{ObservedAt: observedAt})
 			return nil, errors.Join(err, markErr)
 		}
 		d.Logger.Error("Stripeの返金の結果が分からない", "payment_id", att.paymentID, "attempt_id", att.id, "err", err)
 		return nil, fmt.Errorf("%w: %w", ErrRefundOutcomeUnknown, err)
 	}
-	res, status, err := d.applyStripeStatus(ctx, att.id, rf.ID, rf.Status)
+	res, status, err := d.applyStripeStatus(ctx, att.id, ObservedRefund{Refund: rf, ObservedAt: observedAt})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrRefundNotRecorded, err)
 	}
@@ -190,15 +195,15 @@ func (d *Deps) resolveOpenAttempt(ctx context.Context, attemptID string) (sqlc.R
 	if err != nil {
 		return "", err
 	}
+	observedAt, err := d.dbClock(ctx)
+	if err != nil {
+		return "", err
+	}
 	rf, err := d.findStripeRefund(ctx, att)
 	if err != nil {
 		return "", err
 	}
-	var refundID, status string
-	if rf != nil {
-		refundID, status = rf.ID, rf.Status
-	}
-	_, next, err := d.applyStripeStatus(ctx, attemptID, refundID, status)
+	_, next, err := d.applyStripeStatus(ctx, attemptID, ObservedRefund{Refund: rf, ObservedAt: observedAt})
 	return next, err
 }
 
@@ -225,40 +230,83 @@ func (d *Deps) findStripeRefund(ctx context.Context, att sqlc.GetRefundAttemptRo
 	return nil, nil
 }
 
+// ObservedRefund Stripeから読んだ返金と、読み始める前のDBの時刻。Refundがnilなら、Stripeが返金を作らなかったことを表す
+type ObservedRefund struct {
+	Refund     *stripeclient.Refund
+	ObservedAt time.Time
+}
+
+func (d *Deps) dbClock(ctx context.Context) (time.Time, error) {
+	now, err := d.Queries.DBClock(ctx)
+	return now.Time, err
+}
+
 // SyncRefund Webhookで知らされた返金を、Stripeから今の状態を読み直して試行に反映します。
 // Webhookは届く順が入れ替わるので、イベントの中身は使いません。管理画面から送っていない返金は対象外です。
 func (d *Deps) SyncRefund(ctx context.Context, stripeRefundID string) error {
-	rf, err := d.FetchRefund(ctx, stripeRefundID)
+	obs, err := d.ObserveRefund(ctx, stripeRefundID)
 	if err != nil {
 		return err
 	}
-	return d.ApplyRefund(ctx, rf)
+	return d.ApplyObserved(ctx, obs)
 }
 
-// FetchRefund Stripeから返金の今の状態を読みます。DBには触れないので、トランザクションの外で呼べます
-func (d *Deps) FetchRefund(ctx context.Context, stripeRefundID string) (*stripeclient.Refund, error) {
-	return d.Stripe.GetRefund(ctx, stripeRefundID)
+// ObserveRefund Stripeから返金の今の状態を読みます。DBは時刻を読むだけなので、トランザクションの外で呼べます
+func (d *Deps) ObserveRefund(ctx context.Context, stripeRefundID string) (*ObservedRefund, error) {
+	observedAt, err := d.dbClock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rf, err := d.Stripe.GetRefund(ctx, stripeRefundID)
+	if err != nil {
+		return nil, err
+	}
+	return &ObservedRefund{Refund: rf, ObservedAt: observedAt}, nil
 }
 
-// ApplyRefund FetchRefundで読んだ返金を、試行IDで返金の試行に反映します
-func (d *Deps) ApplyRefund(ctx context.Context, rf *stripeclient.Refund) error {
-	stripeRefundID := rf.ID
+// FetchRefund Outboxの準備で返金を読みます。結果はApplyPreparedへ渡ります
+func (d *Deps) FetchRefund(ctx context.Context, stripeRefundID string) (any, error) {
+	obs, err := d.ObserveRefund(ctx, stripeRefundID)
+	if err != nil {
+		return nil, err
+	}
+	return obs, nil
+}
+
+// ApplyObserved ObserveRefundで読んだ返金を、新しいトランザクションで返金の試行に反映します
+func (d *Deps) ApplyObserved(ctx context.Context, obs *ObservedRefund) error {
+	tx, err := d.Store.StartTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := d.ApplyPrepared(ctx, tx, obs); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// ApplyPrepared FetchRefundで読んだ返金を、試行IDで返金の試行にtxの中で反映します。
+// Outboxのリレーは自分のトランザクションを渡すので、同じバッチで決済の行をロックしていても待ち合いません
+func (d *Deps) ApplyPrepared(ctx context.Context, tx payment.TxStore, prepared any) error {
+	obs, ok := prepared.(*ObservedRefund)
+	if !ok || obs == nil || obs.Refund == nil {
+		return errors.New("admin: 返金を読んでいない")
+	}
+	rf := obs.Refund
 	if rf.AttemptID == "" {
-		d.Logger.Info("管理画面から送っていない返金のため反映しない", "stripe_refund_id", stripeRefundID)
+		d.Logger.Info("管理画面から送っていない返金のため反映しない", "stripe_refund_id", rf.ID)
 		return nil
 	}
-	att, err := d.Queries.GetRefundAttempt(ctx, rf.AttemptID)
+	att, err := tx.Queries().GetRefundAttempt(ctx, rf.AttemptID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		d.Logger.Warn("返金の試行が見つからない", "stripe_refund_id", stripeRefundID, "attempt_id", rf.AttemptID)
+		d.Logger.Warn("返金の試行が見つからない", "stripe_refund_id", rf.ID, "attempt_id", rf.AttemptID)
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if att.StripeRefundID != nil && *att.StripeRefundID != rf.ID {
-		return fmt.Errorf("admin: 試行 %s の返金IDが一致しない: %s != %s", att.ID, *att.StripeRefundID, rf.ID)
-	}
-	_, _, err = d.applyStripeStatus(ctx, att.ID, rf.ID, rf.Status)
+	_, _, err = d.applyInTx(ctx, tx, att.ID, *obs)
 	return err
 }
 
@@ -279,39 +327,63 @@ func attemptStatusFor(stripeRefundID, stripeStatus string) (sqlc.RefundAttemptSt
 	return "", fmt.Errorf("admin: 未知の返金のstatus %q", stripeStatus)
 }
 
-// applyStripeStatus 試行をStripeの返金のstatusに合わせます。記帳するのはsucceededの間だけで、
-// 記帳済みの返金がsucceededでなくなれば逆仕訳で取り消します。失敗にした試行は終わりの状態なので変えません。
-// 決済と試行をロックし、試行の更新・記帳・返金累計・状態遷移・監査ログを同一トランザクションで書きます。
-func (d *Deps) applyStripeStatus(ctx context.Context, attemptID, stripeRefundID, stripeStatus string) (*RefundResult, sqlc.RefundAttemptStatus, error) {
-	target, err := attemptStatusFor(stripeRefundID, stripeStatus)
-	if err != nil {
-		return nil, "", err
-	}
+// applyStripeStatus 新しいトランザクションでapplyInTxを行います
+func (d *Deps) applyStripeStatus(ctx context.Context, attemptID string, obs ObservedRefund) (*RefundResult, sqlc.RefundAttemptStatus, error) {
 	tx, err := d.Store.StartTx(ctx)
 	if err != nil {
 		return nil, "", err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	q := tx.Queries()
-	att, err := d.lockAttempt(ctx, q, attemptID)
-	if err != nil {
-		return nil, "", err
-	}
-	if stripeRefundID != "" {
-		att.StripeRefundID = &stripeRefundID
-	}
-	if att.Status != sqlc.RefundAttemptStatusFailed {
-		if err := d.moveAttempt(ctx, tx, att, target, stripeRefundID, stripeStatus); err != nil {
-			return nil, "", err
-		}
-	} else {
-		target = att.Status
-	}
-	pay, err := q.GetPayment(ctx, att.PaymentID)
+	res, target, err := d.applyInTx(ctx, tx, attemptID, obs)
 	if err != nil {
 		return nil, "", err
 	}
 	if err := tx.Commit(ctx); err != nil {
+		return nil, "", err
+	}
+	return res, target, nil
+}
+
+// applyInTx 試行をStripeの返金のstatusに合わせます。記帳するのはsucceededの間だけで、
+// 記帳済みの返金がsucceededでなくなれば逆仕訳で取り消します。失敗にした試行は終わりの状態なので変えません。
+// 反映済みのstatusより前に読み始めたstatusは古いので反映しません。作成の応答は作成時点のstatusで、
+// 冪等キーの再試行にもStripeは最初の応答を返すため、先に届いたWebhookの記帳を取り消さないようにするためです。
+// 決済と試行をロックし、試行の更新・記帳・返金累計・状態遷移・監査ログをtxの中で書きます。
+func (d *Deps) applyInTx(ctx context.Context, tx payment.TxStore, attemptID string, obs ObservedRefund) (*RefundResult, sqlc.RefundAttemptStatus, error) {
+	var stripeRefundID, stripeStatus string
+	if obs.Refund != nil {
+		stripeRefundID, stripeStatus = obs.Refund.ID, obs.Refund.Status
+	}
+	target, err := attemptStatusFor(stripeRefundID, stripeStatus)
+	if err != nil {
+		return nil, "", err
+	}
+	q := tx.Queries()
+	pay, att, err := d.lockAttempt(ctx, q, attemptID)
+	if err != nil {
+		return nil, "", err
+	}
+	if obs.Refund != nil {
+		if err := matchAttempt(att, pay, obs.Refund); err != nil {
+			return nil, "", err
+		}
+	}
+	switch {
+	case att.Status == sqlc.RefundAttemptStatusFailed:
+		target = att.Status
+	case att.StripeObservedAt.Valid && obs.ObservedAt.Before(att.StripeObservedAt.Time):
+		d.Logger.Info("反映済みより古い返金のstatusのため反映しない", "attempt_id", att.ID, "stripe_status", stripeStatus)
+		target = att.Status
+	default:
+		if stripeRefundID != "" {
+			att.StripeRefundID = &stripeRefundID
+		}
+		if err := d.moveAttempt(ctx, tx, att, target, stripeStatus, obs.ObservedAt); err != nil {
+			return nil, "", err
+		}
+	}
+	cur, err := q.GetPayment(ctx, att.PaymentID)
+	if err != nil {
 		return nil, "", err
 	}
 	var ref string
@@ -319,26 +391,42 @@ func (d *Deps) applyStripeStatus(ctx context.Context, attemptID, stripeRefundID,
 		ref = *att.StripeRefundID
 	}
 	return &RefundResult{
-		PaymentID: att.PaymentID, State: string(pay.State), RefundedJPY: pay.RefundedJpy, StripeRef: ref,
+		PaymentID: att.PaymentID, State: string(cur.State), RefundedJPY: cur.RefundedJpy, StripeRef: ref,
 		Processing: target == sqlc.RefundAttemptStatusProcessing,
 	}, target, nil
 }
 
+// matchAttempt Stripeの返金が試行のものかを、返金ID・PaymentIntent・金額で確かめます。
+// メタデータの試行IDは書き換えられるので、それだけで別の返金を試行の結果として記帳しないようにします
+func matchAttempt(att sqlc.LockRefundAttemptRow, pay sqlc.LockPaymentForRefundRow, rf *stripeclient.Refund) error {
+	switch {
+	case att.StripeRefundID != nil && *att.StripeRefundID != rf.ID:
+		return fmt.Errorf("admin: 試行 %s の返金IDが一致しない: %s != %s", att.ID, *att.StripeRefundID, rf.ID)
+	case rf.PaymentIntentID != *pay.StripePaymentIntentID:
+		return fmt.Errorf("admin: 試行 %s の返金 %s のPaymentIntentが一致しない", att.ID, rf.ID)
+	case rf.AmountJPY != att.AmountJpy:
+		return fmt.Errorf("admin: 試行 %s の返金 %s の金額が一致しない: %d != %d", att.ID, rf.ID, rf.AmountJPY, att.AmountJpy)
+	}
+	return nil
+}
+
 // lockAttempt reserveRefundと同じく決済を先にロックしてから試行をロックします。決済の状態を読んでから遷移を書くまでに、
 // 同じ決済の別の試行の確定や新しい試行の記録が割り込まないようにするためです
-func (d *Deps) lockAttempt(ctx context.Context, q *sqlc.Queries, attemptID string) (sqlc.LockRefundAttemptRow, error) {
-	pre, err := d.Queries.GetRefundAttempt(ctx, attemptID)
+func (d *Deps) lockAttempt(ctx context.Context, q *sqlc.Queries, attemptID string) (sqlc.LockPaymentForRefundRow, sqlc.LockRefundAttemptRow, error) {
+	pre, err := q.GetRefundAttempt(ctx, attemptID)
 	if err != nil {
-		return sqlc.LockRefundAttemptRow{}, err
+		return sqlc.LockPaymentForRefundRow{}, sqlc.LockRefundAttemptRow{}, err
 	}
-	if _, err := q.LockPaymentForRefund(ctx, pre.PaymentID); err != nil {
-		return sqlc.LockRefundAttemptRow{}, err
+	pay, err := lockRefundablePayment(ctx, q, pre.PaymentID)
+	if err != nil {
+		return pay, sqlc.LockRefundAttemptRow{}, err
 	}
-	return q.LockRefundAttempt(ctx, attemptID)
+	att, err := q.LockRefundAttempt(ctx, attemptID)
+	return pay, att, err
 }
 
 // moveAttempt 試行の状態をtargetへ移し、記帳の有無が変わるときは記帳か取り消しを書きます
-func (d *Deps) moveAttempt(ctx context.Context, tx payment.TxStore, att sqlc.LockRefundAttemptRow, target sqlc.RefundAttemptStatus, stripeRefundID, stripeStatus string) error {
+func (d *Deps) moveAttempt(ctx context.Context, tx payment.TxStore, att sqlc.LockRefundAttemptRow, target sqlc.RefundAttemptStatus, stripeStatus string, observedAt time.Time) error {
 	wasBooked := att.Status == sqlc.RefundAttemptStatusSucceeded
 	booked := target == sqlc.RefundAttemptStatusSucceeded
 	switch {
@@ -352,7 +440,8 @@ func (d *Deps) moveAttempt(ctx context.Context, tx payment.TxStore, att sqlc.Loc
 		}
 	}
 	return tx.Queries().UpdateRefundAttempt(ctx, sqlc.UpdateRefundAttemptParams{
-		ID: att.ID, Status: target, StripeRefundID: nonEmpty(stripeRefundID), StripeStatus: nonEmpty(stripeStatus),
+		ID: att.ID, Status: target, StripeRefundID: att.StripeRefundID, StripeStatus: nonEmpty(stripeStatus),
+		StripeObservedAt: pgtype.Timestamptz{Time: observedAt, Valid: true},
 	})
 }
 

@@ -43,7 +43,15 @@ type Relay struct {
 	// 結果はHandlerの中でPreparedで受け取ります。nilなら呼びません。設定したときは、準備していないイベント
 	// （準備の後に届いたもの）を処理せずに次のバッチへ回します。
 	Prepare func(ctx context.Context, evt sqlc.PeekPendingOutboxRow) (any, error)
+	// PrepareTimeout 1件の準備にかける時間の上限。過ぎた準備はErrRetryLaterとして後へ回します。0以下なら既定の90秒です
+	PrepareTimeout time.Duration
 }
+
+// ErrRetryLater 外部の一時的な失敗。これを包んだエラーは再試行の回数に数えず、イベントを後へ回します
+var ErrRetryLater = errors.New("outbox: 一時的な失敗のため後で再試行する")
+
+// defaultPrepareTimeout stripe-goの1回のHTTPのタイムアウト（80秒）に余裕を足した値
+const defaultPrepareTimeout = 90 * time.Second
 
 type preparedKey struct{}
 
@@ -147,15 +155,29 @@ func (r *Relay) prepare(ctx context.Context) (map[string]preparedResult, error) 
 	}
 	prepared := make(map[string]preparedResult, len(events))
 	for _, evt := range events {
-		v, err := r.Prepare(ctx, evt)
-		prepared[evt.ID] = preparedResult{value: v, err: err}
+		prepared[evt.ID] = r.prepareOne(ctx, evt)
 	}
 	return prepared, nil
 }
 
+func (r *Relay) prepareOne(ctx context.Context, evt sqlc.PeekPendingOutboxRow) preparedResult {
+	timeout := r.PrepareTimeout
+	if timeout <= 0 {
+		timeout = defaultPrepareTimeout
+	}
+	pctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	v, err := r.Prepare(pctx, evt)
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = fmt.Errorf("%w: %w", ErrRetryLater, err)
+	}
+	return preparedResult{value: v, err: err}
+}
+
 // handleOne 1イベント分の処理。Handlerの成否で done / reschedule / failed を分岐します。
+// Handlerはセーブポイントの中で動かします。HandlerのSQLが失敗しても、ロールバックすればバッチの残りとコミットを続けられます
 func (r *Relay) handleOne(ctx context.Context, tx pgx.Tx, qTx *sqlc.Queries, evt sqlc.FetchPendingOutboxRow) error {
-	err := r.Handler(ctx, tx, evt)
+	err := r.runInSavepoint(ctx, tx, evt)
 	if err == nil {
 		if markErr := qTx.MarkOutboxDone(ctx, evt.ID); markErr != nil {
 			return fmt.Errorf("MarkOutboxDone: %w", markErr)
@@ -163,6 +185,13 @@ func (r *Relay) handleOne(ctx context.Context, tx pgx.Tx, qTx *sqlc.Queries, evt
 		return nil
 	}
 	retriesSoFar := int(evt.RetryCount) + 1
+	if errors.Is(err, ErrRetryLater) {
+		return errors.Join(err, qTx.DeferOutbox(ctx, sqlc.DeferOutboxParams{
+			ID:            evt.ID,
+			NextAttemptAt: pgtype.Timestamptz{Time: r.Now().Add(r.Backoff(retriesSoFar)), Valid: true},
+			LastError:     pgTextFromErr(err),
+		}))
+	}
 	if retriesSoFar >= r.MaxRetries {
 		if markErr := qTx.MarkOutboxFailed(ctx, sqlc.MarkOutboxFailedParams{ID: evt.ID, LastError: pgTextFromErr(err)}); markErr != nil {
 			return fmt.Errorf("MarkOutboxFailed: %w", markErr)
@@ -178,6 +207,17 @@ func (r *Relay) handleOne(ctx context.Context, tx pgx.Tx, qTx *sqlc.Queries, evt
 		return fmt.Errorf("RescheduleOutbox: %w", reErr)
 	}
 	return err
+}
+
+func (r *Relay) runInSavepoint(ctx context.Context, tx pgx.Tx, evt sqlc.FetchPendingOutboxRow) error {
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("outbox: savepoint: %w", err)
+	}
+	if err := r.Handler(ctx, sp, evt); err != nil {
+		return errors.Join(err, sp.Rollback(ctx))
+	}
+	return sp.Commit(ctx)
 }
 
 func pgTextFromErr(err error) *string {

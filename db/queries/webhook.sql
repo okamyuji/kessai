@@ -22,3 +22,6 @@ FROM webhook_events
 WHERE payload->'data'->'object'->>'id' = sqlc.arg('payment_intent_id')::text
    OR payload->'data'->'object'->>'payment_intent' = sqlc.arg('payment_intent_id')::text
 ORDER BY received_at ASC;
+
+-- name: GetWebhookPayloadByStripeEventID :one
+SELECT payload FROM webhook_events WHERE stripe_event_id = $1;

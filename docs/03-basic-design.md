@@ -101,7 +101,7 @@ Stripeサンドボックス（Webhook はStripe CLIでローカル転送）
 
 ### 4.1 決済実行（FR-A1〜A4）
 
-1. 購入者が最終確認画面（特商法6項目表示、FR-D2）で購入を確定します。`STRIPE_WEBHOOK_SECRET`が同梱のTerraformの例の値（`whsec_replace_me`）のままの間は、Webhookを検証できず承認を記録できないので、購入を始めずに`checkout-unavailable`（503）を返します。Stripeに送信先を登録する前の環境が、この状態で起動します。
+1. 購入者が最終確認画面（特商法6項目表示、FR-D2）で購入を確定します。`STRIPE_WEBHOOK_SECRET`が同梱のTerraformの例の値（`whsec_replace_me`）のままの間は、Webhookを検証できず承認を記録できないので、購入を始めずに`checkout-unavailable`（503）を返します。例の値は公開されているので、この間はWebhookも同じ503で断り、例の値で署名した偽の通知を受け付けません。Stripeに送信先を登録する前の環境が、この状態で起動します。
 2. API層が冪等性キーを発行し`idempotency_keys`へINSERTし、同一トランザクションで`payments`をcreatedでINSERTしてコミットします。一意制約違反なら保存済み応答（`response_snapshot`）を返して終了し、未確定（`response_snapshot`がNULL）なら「処理中」の409を返します（5章）。
 3. API層が同一リクエスト内でStripe PaymentIntent作成をCircuit Breaker経由・派生キー`{key}:create`付きで同期呼び出しし、得たPaymentIntent IDを`payments`へ、決済IDと状態を`response_snapshot`へ保存します。`client_secret`はStripeが保存しないよう求めているので保存せず、決済確認ページ（`/pay/{id}`）が表示のたびにPaymentIntent IDでStripeから取り直してブラウザへ渡します。3DS確認（FR-A3）にはこの`client_secret`が必須です。タイムアウト時は同一派生キーで再送し、結果のみを取得します。
 4. Circuit Breakerがopenの場合と、half_openで試行が走っている間は、Stripeを呼ばずに`psp-unavailable`（503、5章）を返します。BreakerがclosedのままStripe呼び出しが失敗した場合は`internal`（500、再試行可）を返します。どちらの場合も予約した冪等性キーには応答が残らないので、同じフォームを送り直すとキーの有効期限まで`idempotency-in-progress`（409）になります。購入者は購入ページを開き直し、新しいキーで再試行します。`payments`行はcreatedのまま残り、`checkout_expiry_minutes`経過でhousekeepingが失効させます。
@@ -119,7 +119,7 @@ PaymentIntent作成を同期にするのは、決済確認ページが`client_se
 
 ### 4.3 Outboxリレー（ADR-0009、NFR-3）
 
-`SELECT ... FOR UPDATE SKIP LOCKED`で`pending`かつ`next_attempt_at <= now()`のイベントを取得し、実行します。失敗時は`retry_count`をインクリメントし、`2^(retry_count-1)`分（1分、2分、4分、8分、16分）の指数バックオフで`next_attempt_at`を更新します。6回目の失敗で`failed`とし、管理画面に表示します（FR-C3）。初回を含む試行は最大6回で、再スケジュールは5回です（32分のバックオフには到達しません）。処理は消費側冪等（NFR-3）を前提とし、台帳記帳は決定的に導出した`transfer_id`と`UNIQUE(transfer_id, side)`制約への`ON CONFLICT DO NOTHING`で二重記帳を防ぎます（3章）。
+`SELECT ... FOR UPDATE SKIP LOCKED`で`pending`かつ`next_attempt_at <= now()`のイベントを取得し、実行します。失敗時は`retry_count`をインクリメントし、`2^(retry_count-1)`分（1分、2分、4分、8分、16分）の指数バックオフで`next_attempt_at`を更新します。6回目の失敗で`failed`とし、管理画面に表示します（FR-C3）。初回を含む試行は最大6回で、再スケジュールは5回です（32分のバックオフには到達しません）。ただしStripeの障害や通信の失敗のように時間を置けば解消する失敗は、`retry_count`を増やさずに同じバックオフで後へ回します。Stripeの障害が長引いても、イベントを`failed`にして反映できなくならないようにするためです。トランザクションの前の準備（4.5の手順7）は1件90秒で打ち切り、同じく後へ回します。各イベントの処理はセーブポイントの中で行うので、1件のSQLが失敗しても同じバッチの残りは処理できます。処理は消費側冪等（NFR-3）を前提とし、台帳記帳は決定的に導出した`transfer_id`と`UNIQUE(transfer_id, side)`制約への`ON CONFLICT DO NOTHING`で二重記帳を防ぎます（3章）。
 
 Webhookの順序逆転で遷移テーブル違反になった場合、対象`payments`が非終端状態なら一時的な順序問題とみなして通常のリトライへ回し、終端状態なら恒久的な不正として`failed`に記録します。この判定規則により、順序逆転の自己回復と真の不正遷移の検出を両立します。
 
@@ -133,9 +133,9 @@ Webhookの順序逆転で遷移テーブル違反になった場合、対象`pay
 2. 決済の行をロック（`SELECT … FOR UPDATE`）し、確定していない返金の試行（`refund_attempts`のreservedかprocessing）を調べます。作成から10分たっていないreservedの試行があれば、Stripeへの送信が続いている可能性があるので`idempotency-in-progress`（409）を返します。stripe-goは1回80秒のHTTPタイムアウトで既定2回まで再試行し、その間に最大5秒待つので、1回の送信は最長で約250秒続きます。10分はそれより十分に長くとった値です。それ以外の確定していない試行があれば、手順6で確定してから進みます。
 3. 状態が返金を許すか、画面を開いた時点の返金累計（フォームの`refunded_jpy`）が今と同じか、金額が残額以内かを確かめます。返金累計が異なれば、画面が古いので`invalid-transition`（409）で止めます。通れば返金連番を決め、試行をreservedで記録してコミットします。返金連番はその決済の試行の最大の連番に1を足した値で、台帳の連番とは別に数えます。失敗した試行も数えるので、同じ派生キーを別の試行に使いません。新しい試行は確定していない試行がないときだけ記録するので、同じ画面から続けて送った2つ目の返金は手順2で止まります。ただし記帳済みの返金がStripeで処理中に戻ると（手順5）、確定していない試行が一時的に2つになります。このときも新しい返金は手順2で止まります。
 4. 派生キー`{payment_id}:refund:{返金連番}`（ADR-0007）を付け、試行IDをメタデータ`kessai_refund_attempt_id`に入れて、Stripeの返金APIを同期呼び出しします。Stripeが返金を作らなかったと分かるときは、試行を失敗にします。Circuit Breakerがopenのときは`psp-unavailable`（503）、Stripeが409と429以外の4xxで断ったときは`psp-rejected`（422）を返します。5xx、通信の失敗、409、429、冪等キーの不一致では、Stripeが返金を作ったかどうか分かりません。409と429は、stripe-goが再試行する前の送信が処理済みのことがあるためです。このときは試行をreservedのまま残し、`internal`（500）で、10分ほど後にもう一度返金を送るよう求めます。次の送信が手順6で結果を確定します。応答があれば、返金のstatusで手順5のとおり試行を確定します。応答を受けた後にDBへの記録が失敗したときも、試行はreservedのまま残り、同じ案内を返します。
-5. 試行の確定は決済と試行の行をロックした1つのDBトランザクションで行います。返金のstatusが`succeeded`なら試行をsucceededにして記帳します。記帳は台帳（refunds勘定、`transfer_id`は3章の台帳の連番で導出）、`refunded_jpy`加算、遷移テーブルによる状態遷移（`RefundPartial`/`RefundFull`）、監査ログ（`refund`、試行IDとStripeの返金IDを含む）です。`pending`と`requires_action`は、Stripeが受け付けたがまだ顧客に返金されていない状態なので、試行をprocessingにして記帳しません。画面には「Stripeで処理中（未記帳）」と出し、その決済の次の返金は`idempotency-in-progress`（409）で止めます。Stripeは残高不足の返金を最長45日保留するので、その間は次の返金を受け付けません。`failed`と`canceled`は試行を失敗にし、`psp-rejected`（422）を返します。返金IDがあってstatusが空の返金は、Stripeの文書でstatusがnullになりうるので、processingとして扱います。succeededの試行が`succeeded`以外に変わったときは、逆仕訳（`{payment_id}:refund_reversal:{連番}`、借方PSP未収金・貸方返金）、`refunded_jpy`減算、状態遷移（`RefundRevertPartial`/`RefundRevertAll`）、監査ログ（`refund_reversal`、操作者は`stripe`）で記帳を取り消します。失敗にした試行は終わりの状態で、後から届いた古いイベントでも変えません。
+5. 試行の確定は決済と試行の行をロックした1つのDBトランザクションで行います。返金のstatusが`succeeded`なら試行をsucceededにして記帳します。記帳は台帳（refunds勘定、`transfer_id`は3章の台帳の連番で導出）、`refunded_jpy`加算、遷移テーブルによる状態遷移（`RefundPartial`/`RefundFull`）、監査ログ（`refund`、試行IDとStripeの返金IDを含む）です。`pending`と`requires_action`は、Stripeが受け付けたがまだ顧客に返金されていない状態なので、試行をprocessingにして記帳しません。画面には「Stripeで処理中（未記帳）」と出し、その決済の次の返金は`idempotency-in-progress`（409）で止めます。Stripeは残高不足の返金を最長45日保留するので、その間は次の返金を受け付けません。`failed`と`canceled`は試行を失敗にし、`psp-rejected`（422）を返します。返金IDがあってstatusが空の返金は、Stripeの文書でstatusがnullになりうるので、processingとして扱います。succeededの試行が`succeeded`以外に変わったときは、逆仕訳（`{payment_id}:refund_reversal:{連番}`、借方PSP未収金・貸方返金）、`refunded_jpy`減算、状態遷移（`RefundRevertPartial`/`RefundRevertAll`）、監査ログ（`refund_reversal`、操作者は`stripe`）で記帳を取り消します。失敗にした試行は終わりの状態で、後から届いた古いイベントでも変えません。確定にはStripeを読み始める前のDBの時刻を添え、試行に記録した時刻より前に読み始めたstatusは古いので反映しません。作成の応答は作成時点のstatusで、冪等キーの再試行にもStripeは最初の応答を返します。そのため、先に届いたWebhookの記帳を後から届いた作成の応答が取り消さないようにしています。また返金のPaymentIntentと金額が試行と合わないときは、メタデータの試行IDが一致しても確定せずにエラーにします。
 6. 確定していない試行はStripeの今の状態と照合して確定します。Stripeの返金IDが分かっていればその返金を取り直します。分からなければPaymentIntentの返金一覧をすべてのページ分読み、メタデータの試行IDで探します。一覧になければStripeは返金を作っていないので、試行を失敗にします。照合の結果がsucceededなら、画面の返金累計が古くなったので今の要求は`invalid-transition`（409）で止めます。processingなら`idempotency-in-progress`（409）で止め、失敗なら今の要求を手順3から続けます。照合は試行IDで行うので、Stripeが冪等キーを消した後（少なくとも24時間後）でも、Stripe成功後にDB反映が失敗した返金を二重に送りません。
-7. 返金の作成とstatusの変化は、`refund.created`、`refund.updated`、`refund.failed`のWebhook（2.1.1）でも反映します。応答を受け取れずにreservedで残った試行も、`refund.created`で確定します。Outboxのリレーワーカーが、トランザクションを開く前にStripeから返金を取り直し、手順5で確定します。取り直しに失敗したときはOutboxの再試行に回します。Webhookが届かなかったときも、確定していない試行は次にその決済を返金するときに手順6で確定します。記帳済みの返金の取り消しはWebhookだけで行い、本番環境のStripeが届かなかった配信を最長3日間再送します。
+7. 返金の作成とstatusの変化は、`refund.created`、`refund.updated`、`refund.failed`のWebhook（2.1.1）でも反映します。応答を受け取れずにreservedで残った試行も、`refund.created`で確定します。Outboxのリレーワーカーが、トランザクションを開く前にStripeから返金を取り直し、リレーのトランザクションの中で手順5のとおり確定します。同じバッチの前のイベントが決済の行をロックしていても、同じトランザクションなので待ち合いません。取り直しに失敗したときはOutboxの再試行に回し、Stripeの障害や通信の失敗は再試行の回数に数えません（4.4）。Webhookが届かなかったときも、確定していない試行は次にその決済を返金するときに手順6で確定します。記帳済みの返金の取り消しはWebhookだけで行います。受信側は署名を確かめて保存した時点で200を返すので、本番環境のStripeが届かなかった配信を最長3日間再送する仕組みは、受信できなかった通知だけを補います。
 8. キャプチャは試行を記録しません。Stripe成功後にDB反映が失敗しても、Stripeが送る`payment_intent.succeeded`のWebhookで遷移と台帳が記録されます（4.3、台帳は同じ`transfer_id`）。1つのPaymentIntentはStripeで1回しかキャプチャできないので、操作し直しても二重に請求されません（ADR-0020）。
 
 ## 5. エラー設計（ADR-0012）
@@ -150,7 +150,7 @@ JSON APIのエラーは`application/problem+json`で返します。type URIカ�
 | /problems/refund-exceeds-amount | 422 | 返金累計が取引金額を超過 | false |
 | /problems/psp-unavailable | 503 | Circuit Breakerがopen、またはhalf_openで試行中 | true |
 | /problems/psp-rejected | 422 | Stripeが操作を断った（4xx）、または返金を失敗にした。理由はStripeのダッシュボードで確かめる | false |
-| /problems/checkout-unavailable | 503 | Webhookの署名シークレットが例の値のままで、購入を受け付けていない | true |
+| /problems/checkout-unavailable | 503 | Webhookの署名シークレットが例の値のままで、購入とWebhookを受け付けていない | true |
 | /problems/validation | 400 | 入力検証エラー | false |
 | /problems/rate-limited | 429 | ログイン試行、またはStripeを呼ぶ公開ルートのレート制限超過 | true |
 | /problems/unauthorized | 401 | 未認証 | false |

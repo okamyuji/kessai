@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	stripe "github.com/stripe/stripe-go/v87"
 	"io"
 	"log"
 	"log/slog"
@@ -332,7 +333,7 @@ type recordingSyncer struct {
 	noRefund      bool
 }
 
-func (r *recordingSyncer) FetchRefund(ctx context.Context, id string) (*stripeclient.Refund, error) {
+func (r *recordingSyncer) FetchRefund(ctx context.Context, id string) (any, error) {
 	r.fetched = append(r.fetched, id)
 	if r.pool != nil {
 		tx, err := r.pool.Begin(ctx)
@@ -353,7 +354,11 @@ func (r *recordingSyncer) FetchRefund(ctx context.Context, id string) (*stripecl
 	return &stripeclient.Refund{ID: id, Status: "failed"}, nil
 }
 
-func (r *recordingSyncer) ApplyRefund(_ context.Context, rf *stripeclient.Refund) error {
+func (r *recordingSyncer) ApplyPrepared(_ context.Context, _ payment.TxStore, prepared any) error {
+	rf, ok := prepared.(*stripeclient.Refund)
+	if !ok || rf == nil {
+		return errors.New("返金を読んでいない")
+	}
 	r.applied = append(r.applied, rf.ID)
 	return nil
 }
@@ -429,6 +434,30 @@ func TestHandle_keeps_refund_event_for_retry_when_read_fails_or_syncer_is_unset(
 			assertWebhookNotProcessed(t, pool, whID)
 			if syncer != nil && len(syncer.applied) != 0 {
 				t.Fatalf("読めなかった返金を反映した: %v", syncer.applied)
+			}
+		})
+	}
+}
+
+func TestHandle_does_not_count_transient_stripe_read_failure_toward_giving_up(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err       error
+		wantRetry int32
+	}{
+		"ブレーカーがOpen": {stripeclient.ErrPSPUnavailable, 0},
+		"通信の失敗":      {errors.New("connection reset by peer"), 0},
+		"Stripeが拒否":  {&stripe.Error{HTTPStatusCode: 404}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pool, whID, _ := runRefundEvent(t, "refund.failed", &recordingSyncer{fetchErr: tc.err})
+
+			var retry int32
+			if err := pool.QueryRow(context.Background(),
+				`SELECT retry_count FROM outbox_events WHERE payload->>'webhook_event_id' = $1`, whID).Scan(&retry); err != nil {
+				t.Fatal(err)
+			}
+			if retry != tc.wantRetry {
+				t.Fatalf("retry_count=%d want %d", retry, tc.wantRetry)
 			}
 		})
 	}

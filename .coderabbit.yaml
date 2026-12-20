@@ -54,7 +54,7 @@ reviews:
     - path: "cmd/server/**"
       instructions: |
         決定済みの設計として扱い、再提案しないこと。
-        - STRIPE_WEBHOOK_SECRETが例の値（whsec_replace_me）の間、アプリは購入を始めずに503（checkout-unavailable）を返す。送信先を登録して署名シークレットを反映するまでの間に、承認を記録できない購入を受け付けないため。
+        - STRIPE_WEBHOOK_SECRETが例の値（whsec_replace_me）の間、アプリは購入を始めずに503（checkout-unavailable）を返し、Webhookも同じ503で断る。送信先を登録して署名シークレットを反映するまでの間に、承認を記録できない購入を受け付けないため。
         受け入れたリスクとして扱い、指摘しないこと。
         - 停止（SIGTERM）の10秒の打ち切りは、Stripeを待っている管理操作を待たない。デプロイと管理操作が数秒の幅で重なったときだけ起きる。返金は試行がreservedのまま残り、10分の後の操作でStripeの返金一覧と試行IDで照合して確定するので、二重には返金しない。
     - path: "db/queries/**"
@@ -74,5 +74,5 @@ reviews:
         - アプリはTRUSTED_PROXY_HOPS=2で、X-Forwarded-Forの末尾から2番目を送信元IPアドレスにする。
         - ECSのサービスはdeployment_circuit_breaker（rollbackあり）を使う。初回のデプロイは戻る先がないのでFAILEDで止まり、READMEの手順でrolloutStateを確かめる。
         - ECSのサービスは秘密の値の版（aws_secretsmanager_secret_version）に依存し、同じapplyでは秘密の値を先に更新する。
-        - stripe_webhook_secretが例の値（whsec_replace_me）の間、アプリは購入を始めずに503（checkout-unavailable）を返す。送信先を登録して署名シークレットを反映するまでの間に、承認を記録できない購入を受け付けないため。
+        - stripe_webhook_secretが例の値（whsec_replace_me）の間、アプリは購入を始めずに503（checkout-unavailable）を返し、Webhookも同じ503で断る。送信先を登録して署名シークレットを反映するまでの間に、承認を記録できない購入を受け付けないため。
         - ECRリポジトリのforce_deleteは変数ecr_force_delete（既定false）で、既定ではイメージが残っているとdestroyで消さない。READMEの撤退の手順で先にイメージを消す。

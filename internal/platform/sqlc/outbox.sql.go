@@ -11,6 +11,24 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const deferOutbox = `-- name: DeferOutbox :exec
+UPDATE outbox_events
+SET status = 'pending', next_attempt_at = $2, last_error = $3
+WHERE id = $1
+`
+
+type DeferOutboxParams struct {
+	ID            string
+	NextAttemptAt pgtype.Timestamptz
+	LastError     *string
+}
+
+// 外部の一時的な失敗（Stripeの障害など）では再試行の回数を増やさずに後へ回す。回数で捨てると、障害が長引いたときに反映できなくなるため
+func (q *Queries) DeferOutbox(ctx context.Context, arg DeferOutboxParams) error {
+	_, err := q.db.Exec(ctx, deferOutbox, arg.ID, arg.NextAttemptAt, arg.LastError)
+	return err
+}
+
 const enqueueOutboxEvent = `-- name: EnqueueOutboxEvent :one
 INSERT INTO outbox_events (id, event_type, payload, next_attempt_at)
 VALUES ($1, $2, $3, now())

@@ -66,7 +66,7 @@ aws ecs update-service --cluster $(terraform output -raw cluster_name) --service
 
 アプリはX-Forwarded-Forの末尾から2番目（CloudFrontが足した利用者のIPアドレス）を回数制限の鍵にします（タスク定義の `TRUSTED_PROXY_HOPS=2`）。
 
-新しく作った環境では手順7で署名シークレットを反映するまで `stripe_webhook_secret` が例の値（`whsec_replace_me`）のままです。Webhookを検証できず承認を記録できないので、この間のアプリは購入を始めずに503（`checkout-unavailable`）を返し、起動時に警告のログを出します。
+新しく作った環境では手順7で署名シークレットを反映するまで `stripe_webhook_secret` が例の値（`whsec_replace_me`）のままです。Webhookを検証できず承認を記録できないので、この間のアプリは購入を始めずに503（`checkout-unavailable`）を返し、Webhookも同じ503で断ります。起動時には警告のログを出します。
 
 ECSのサービスは[デプロイのサーキットブレーカー](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html)を使います。これは起動に失敗し続けるデプロイを止め、直近の完了したデプロイへ戻す仕組みです。初回のデプロイには戻る先がなく、サービスのデプロイは `FAILED` で止まるだけです。そのときはCloudWatch Logsでタスクが止まった理由を確かめ、直してからもう一度デプロイしてください。
 

@@ -697,3 +697,23 @@ func TestPostCheckout_ClosedUntilWebhookSecretIsSet(t *testing.T) {
 		t.Fatalf("決済が作られた: n=%d err=%v", n, err)
 	}
 }
+
+// TestWebhook_RefusedUntilWebhookSecretIsSet 例の値は公開されているので、それで署名した偽の通知を受け付けない
+func TestWebhook_RefusedUntilWebhookSecretIsSet(t *testing.T) {
+	pool := requirePG(t)
+	called := false
+	srv, _ := newServer(t, pool, func(d *httpx.CheckoutDeps) {
+		d.CheckoutClosed = true
+		d.WebhookHandler = http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true })
+	})
+
+	resp, err := http.Post(srv.URL+"/webhooks/stripe", "application/json", strings.NewReader(`{}`))
+
+	if err != nil {
+		t.Fatalf("POST: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusServiceUnavailable || called {
+		t.Fatalf("status=%d handler_called=%v want 503/false", resp.StatusCode, called)
+	}
+}

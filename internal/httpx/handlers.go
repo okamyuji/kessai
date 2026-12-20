@@ -31,8 +31,8 @@ type CheckoutDeps struct {
 	PubKey     string
 	StripeMock bool
 	Tokusho    templates.TokushoSnapshot
-	// CheckoutClosed trueなら購入を始めない。Webhookの署名シークレットが例の値のままの間は、
-	// Stripeからの通知を検証できず承認を記録できないので、購入を受け付けない
+	// CheckoutClosed trueなら購入を始めず、Webhookも受け付けない。Webhookの署名シークレットが例の値のままの間は、
+	// Stripeからの通知を検証できず承認を記録できない。例の値は公開されているので、それで署名した偽の通知も断る
 	CheckoutClosed bool
 	// WebhookHandler Stripe Webhook 受信用のハンドラ（未指定なら404）
 	WebhookHandler http.Handler
@@ -72,11 +72,20 @@ func NewMux(deps CheckoutDeps, csrfKey []byte, staticDir string) http.Handler {
 	// Webhook は CSRF/CSP なしで別ハンドラに割り当てる（署名検証で防御）
 	if deps.WebhookHandler != nil {
 		outer := http.NewServeMux()
-		outer.Handle("POST /webhooks/stripe", AccessLog(deps.Logger)(deps.WebhookHandler))
+		outer.Handle("POST /webhooks/stripe", AccessLog(deps.Logger)(webhookHandler(deps)))
 		outer.Handle("/", protected)
 		return outer
 	}
 	return protected
+}
+
+func webhookHandler(deps CheckoutDeps) http.Handler {
+	if !deps.CheckoutClosed {
+		return deps.WebhookHandler
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		problem.CheckoutUnavailable("署名シークレットが未設定のためWebhookを受け付けていません").Write(w, deps.Logger)
+	})
 }
 
 // indexHandler 商品1件目を出す。存在しなければ空表示。

@@ -426,17 +426,18 @@ type Product struct {
 }
 
 type RefundAttempt struct {
-	ID             string
-	PaymentID      string
-	Seq            int32
-	AmountJpy      int64
-	Reason         string
-	Actor          string
-	Status         RefundAttemptStatus
-	StripeRefundID *string
-	StripeStatus   *string
-	CreatedAt      pgtype.Timestamptz
-	UpdatedAt      pgtype.Timestamptz
+	ID               string
+	PaymentID        string
+	Seq              int32
+	AmountJpy        int64
+	Reason           string
+	Actor            string
+	Status           RefundAttemptStatus
+	StripeRefundID   *string
+	StripeStatus     *string
+	StripeObservedAt pgtype.Timestamptz
+	CreatedAt        pgtype.Timestamptz
+	UpdatedAt        pgtype.Timestamptz
 }
 
 type WebhookEvent struct {

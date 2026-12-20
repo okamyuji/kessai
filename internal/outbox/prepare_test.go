@@ -3,9 +3,11 @@ package outbox_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -122,4 +124,81 @@ func assertOutboxStatus(t *testing.T, ctx context.Context, q *sqlc.Queries, id s
 		}
 	}
 	t.Fatalf("イベント %s がない", id)
+}
+
+func TestRunOnce_keeps_batch_going_after_handler_whose_sql_failed(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	q := sqlc.New(pool)
+	bad := enqueue(t, ctx, q, "test.bad-sql")
+	good := enqueue(t, ctx, q, "test.good")
+	r := outbox.New(pool, q, func(ctx context.Context, tx pgx.Tx, evt sqlc.FetchPendingOutboxRow) error {
+		if evt.ID == bad {
+			_, err := tx.Exec(ctx, `SELECT 1/0`)
+			return err
+		}
+		return nil
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	if _, err := r.RunOnce(ctx); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	assertOutboxStatus(t, ctx, q, bad, sqlc.OutboxStatusPending, 1)
+	assertOutboxStatus(t, ctx, q, good, sqlc.OutboxStatusDone, 0)
+}
+
+func TestRunOnce_does_not_count_retry_later_errors_toward_failure(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	q := sqlc.New(pool)
+	id := enqueue(t, ctx, q, "test.retry-later")
+	r := outbox.New(pool, q, func(ctx context.Context, _ pgx.Tx, _ sqlc.FetchPendingOutboxRow) error {
+		_, err := outbox.Prepared(ctx)
+		return err
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	r.Prepare = func(context.Context, sqlc.PeekPendingOutboxRow) (any, error) {
+		return nil, fmt.Errorf("%w: stripe down", outbox.ErrRetryLater)
+	}
+	var backoffArgs []int
+	r.Backoff = func(n int) time.Duration {
+		backoffArgs = append(backoffArgs, n)
+		return -time.Minute
+	}
+
+	for range r.MaxRetries + 2 {
+		if _, err := r.RunOnce(ctx); err != nil {
+			t.Fatalf("RunOnce: %v", err)
+		}
+	}
+	assertOutboxStatus(t, ctx, q, id, sqlc.OutboxStatusPending, 0)
+	for _, n := range backoffArgs {
+		if n != 1 {
+			t.Fatalf("Backoffに渡した回数=%v want すべて1", backoffArgs)
+		}
+	}
+}
+
+func TestRunOnce_gives_prepare_a_deadline_and_retries_later_when_it_passes(t *testing.T) {
+	pool := requirePG(t)
+	ctx := context.Background()
+	q := sqlc.New(pool)
+	id := enqueue(t, ctx, q, "test.slow-prepare")
+	r := outbox.New(pool, q, func(ctx context.Context, _ pgx.Tx, _ sqlc.FetchPendingOutboxRow) error {
+		_, err := outbox.Prepared(ctx)
+		return err
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	r.PrepareTimeout = 50 * time.Millisecond
+	r.Prepare = func(ctx context.Context, _ sqlc.PeekPendingOutboxRow) (any, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	start := time.Now()
+
+	if _, err := r.RunOnce(ctx); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatal("準備の期限が効いていない")
+	}
+	assertOutboxStatus(t, ctx, q, id, sqlc.OutboxStatusPending, 0)
 }

@@ -11,6 +11,18 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const dBClock = `-- name: DBClock :one
+SELECT clock_timestamp()::timestamptz AS now
+`
+
+// Stripeを読み始める前の時刻。複数のタスクの時計のずれに左右されないよう、DBの時計で比べる
+func (q *Queries) DBClock(ctx context.Context) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, dBClock)
+	var now pgtype.Timestamptz
+	err := row.Scan(&now)
+	return now, err
+}
+
 const getOpenRefundAttempt = `-- name: GetOpenRefundAttempt :one
 SELECT id, status,
        (status = 'reserved' AND created_at > now() - make_interval(secs => $2::float8))::bool AS in_flight
@@ -181,22 +193,23 @@ func (q *Queries) LockPaymentForRefund(ctx context.Context, id string) (LockPaym
 }
 
 const lockRefundAttempt = `-- name: LockRefundAttempt :one
-SELECT id, payment_id, seq, amount_jpy, reason, actor, status, stripe_refund_id, stripe_status
+SELECT id, payment_id, seq, amount_jpy, reason, actor, status, stripe_refund_id, stripe_status, stripe_observed_at
 FROM refund_attempts
 WHERE id = $1
 FOR UPDATE
 `
 
 type LockRefundAttemptRow struct {
-	ID             string
-	PaymentID      string
-	Seq            int32
-	AmountJpy      int64
-	Reason         string
-	Actor          string
-	Status         RefundAttemptStatus
-	StripeRefundID *string
-	StripeStatus   *string
+	ID               string
+	PaymentID        string
+	Seq              int32
+	AmountJpy        int64
+	Reason           string
+	Actor            string
+	Status           RefundAttemptStatus
+	StripeRefundID   *string
+	StripeStatus     *string
+	StripeObservedAt pgtype.Timestamptz
 }
 
 func (q *Queries) LockRefundAttempt(ctx context.Context, id string) (LockRefundAttemptRow, error) {
@@ -212,6 +225,7 @@ func (q *Queries) LockRefundAttempt(ctx context.Context, id string) (LockRefundA
 		&i.Status,
 		&i.StripeRefundID,
 		&i.StripeStatus,
+		&i.StripeObservedAt,
 	)
 	return i, err
 }
@@ -252,15 +266,17 @@ func (q *Queries) NextRefundTransferSeqs(ctx context.Context, paymentID string) 
 
 const updateRefundAttempt = `-- name: UpdateRefundAttempt :exec
 UPDATE refund_attempts
-SET status = $2, stripe_refund_id = COALESCE($3, stripe_refund_id), stripe_status = $4, updated_at = now()
+SET status = $2, stripe_refund_id = COALESCE($3, stripe_refund_id), stripe_status = $4,
+    stripe_observed_at = $5, updated_at = now()
 WHERE id = $1
 `
 
 type UpdateRefundAttemptParams struct {
-	ID             string
-	Status         RefundAttemptStatus
-	StripeRefundID *string
-	StripeStatus   *string
+	ID               string
+	Status           RefundAttemptStatus
+	StripeRefundID   *string
+	StripeStatus     *string
+	StripeObservedAt pgtype.Timestamptz
 }
 
 func (q *Queries) UpdateRefundAttempt(ctx context.Context, arg UpdateRefundAttemptParams) error {
@@ -269,6 +285,7 @@ func (q *Queries) UpdateRefundAttempt(ctx context.Context, arg UpdateRefundAttem
 		arg.Status,
 		arg.StripeRefundID,
 		arg.StripeStatus,
+		arg.StripeObservedAt,
 	)
 	return err
 }

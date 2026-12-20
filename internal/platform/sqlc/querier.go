@@ -6,6 +6,8 @@ package sqlc
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type Querier interface {
@@ -13,6 +15,10 @@ type Querier interface {
 	CreateAdminSession(ctx context.Context, arg CreateAdminSessionParams) error
 	CreateAdminUser(ctx context.Context, arg CreateAdminUserParams) (AdminUser, error)
 	CreatePayment(ctx context.Context, arg CreatePaymentParams) (Payment, error)
+	// Stripeを読み始める前の時刻。複数のタスクの時計のずれに左右されないよう、DBの時計で比べる
+	DBClock(ctx context.Context) (pgtype.Timestamptz, error)
+	// 外部の一時的な失敗（Stripeの障害など）では再試行の回数を増やさずに後へ回す。回数で捨てると、障害が長引いたときに反映できなくなるため
+	DeferOutbox(ctx context.Context, arg DeferOutboxParams) error
 	DeleteAdminSession(ctx context.Context, id string) error
 	DeleteExpiredIdempotency(ctx context.Context) (int64, error)
 	EnqueueOutboxEvent(ctx context.Context, arg EnqueueOutboxEventParams) (EnqueueOutboxEventRow, error)
@@ -31,6 +37,7 @@ type Querier interface {
 	GetRefundAttempt(ctx context.Context, id string) (GetRefundAttemptRow, error)
 	// 返金累計と返金の件数を1つの文で読み、同じスナップショットに揃える
 	GetRefundState(ctx context.Context, id string) (GetRefundStateRow, error)
+	GetWebhookPayloadByStripeEventID(ctx context.Context, stripeEventID string) ([]byte, error)
 	InsertAuditLog(ctx context.Context, arg InsertAuditLogParams) error
 	// transfer_id + side の複合UNIQUE制約により、Outboxリトライ再実行では二重記帳を防ぐ
 	InsertLedgerEntry(ctx context.Context, arg InsertLedgerEntryParams) (int64, error)

@@ -16,10 +16,11 @@ Accepted（2026-12-20）
 
 返金はStripeを呼ぶ前に試行（`refund_attempts`）としてDBへ記録し、Stripeの返金のstatusに合わせて試行を確定します。
 
-- 試行の状態はreserved（送信前または結果不明）、processing（Stripeで処理中）、succeeded（成功して記帳済み）、failed（終わりの状態）の4つです。確定していない試行（reservedとprocessing）は1つの決済に1つまでです。
+- 試行の状態はreserved（送信前または結果不明）、processing（Stripeで処理中）、succeeded（成功して記帳済み）、failed（終わりの状態）の4つです。新しい試行は確定していない試行（reservedとprocessing）がないときだけ記録します。ただし記帳済みの返金がStripeで処理中に戻ると、確定していない試行が一時的に2つになります。このときも新しい返金は409で止めます。
 - Stripeへ送る返金には試行IDをメタデータ`kessai_refund_attempt_id`で付けます。冪等キーは試行の返金連番から導きます（ADR-0007）。
 - 記帳するのはStripeのstatusが`succeeded`の間だけです。`pending`と`requires_action`の間は記帳せず、その決済の次の返金を409で止めます。記帳済みの返金が`succeeded`でなくなれば、逆仕訳（`refund_reversal`）、返金累計の減算、状態遷移（`RefundRevertPartial`/`RefundRevertAll`）で取り消します。`failed`と`canceled`は終わりの状態で、後から届いた古いイベントでも変えません。
-- 試行の確定は作成の応答、`refund.updated`と`refund.failed`のWebhook、次の返金の操作の3か所で行います。どれも決済と試行の行をロックした同じ処理を通ります。Webhookは届く順が入れ替わるので、Stripeから返金を取り直した今のstatusを使います。
+- 試行の確定は作成の応答、`refund.created`と`refund.updated`と`refund.failed`のWebhook、次の返金の操作の3か所で行います。どれも決済と試行の行をロックした同じ処理を通ります。Webhookは届く順が入れ替わるので、Stripeから返金を取り直した今のstatusを使います。
+- 確定にはStripeを読み始める前のDBの時刻を添え、試行に記録した時刻より前に読み始めたstatusは反映しません。作成の応答は作成時点のstatusなので、先に届いたWebhookの記帳を取り消さないようにするためです。返金のPaymentIntentと金額が試行と合わない返金は、試行IDが一致しても確定しません。
 - 結果の分からないreservedの試行は、送信が続いている可能性がある10分の間は409で待たせます。その後はStripeの返金一覧をすべてのページ分読み、試行IDで照合します。一覧になければStripeは返金を作っていないので、試行を失敗にします。
 
 ## 根拠
@@ -33,7 +34,7 @@ Stripeを呼ぶ前に試行を残すので、DBへの記帳が失敗してもkes
 ## 影響
 
 - 取り消しで`refunded`から`partially_refunded`か`captured`へ戻れるようになります（基本設計書2.1）。
-- 購読するWebhookに`refund.updated`と`refund.failed`が加わります。
+- 購読するWebhookに`refund.created`と`refund.updated`と`refund.failed`が加わります。
 - 次の返金の操作で確定していない試行を照合するときは、Stripeの返金の取得か一覧の取得を1回呼びます。
 - 台帳の`transfer_id`は、返金が`{payment_id}:refund:{連番}`、取り消しが`{payment_id}:refund_reversal:{連番}`です。連番は返金勘定の借方と貸方の行数から決めるので、記帳と取り消しを繰り返しても重なりません。
 
