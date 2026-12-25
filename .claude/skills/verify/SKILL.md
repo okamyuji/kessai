@@ -18,7 +18,7 @@ description: kessaiのサーバーをstripe-mockとつないで起動し、購�
    kill -0 "$(cat /tmp/kessai-verify.pid)" || tail -2 /tmp/kessai-verify.log
    ```
 
-   途中で止まったら先へ進まない。開発用のコンテナが同じポートを使っているときは`make down`で止めてからやり直す。続けると開発用のDBにつながる。
+   途中で止まったら先へ進まず、手順5で片付ける。開発用のコンテナが同じポートを使っているときは`make down`で止めてからやり直す。続けると開発用のDBにつながる。
 
    最後の行がログを出したら、ポートを別のサーバーが使っている。そのサーバーの応答を結果と取り違えないように、先に原因をなくす。
 
@@ -30,7 +30,7 @@ description: kessaiのサーバーをstripe-mockとつないで起動し、購�
    for i in 1 2; do eval curl -s -b "$jar" -o /dev/null -w "'%{http_code} %{redirect_url}\n'" "$args" http://127.0.0.1:8081/checkout; done
    ```
 
-3. PlaywrightのE2Eを流す。手順は`test/e2e/README.md`の「セットアップ」「管理画面のデータを入れる」「実行」のとおり。「セットアップ」と「実行」は`test/e2e`で、データを入れるコマンドはリポジトリの直下で打つ。`.env`の代わりに`/tmp/kessai-verify.env`を読み、`docker compose`には`-p kessai-verify`を付ける。`KESSAI_STRIPE_TEST_KEY`がなければ購入のテストは飛ばされるので、手順2の結果で補う。
+3. PlaywrightのE2Eを流す。手順は`test/e2e/README.md`の「セットアップ」「管理画面のデータを入れる」「実行」のとおり。「セットアップ」（`cd test/e2e`を含む）とデータを入れるコマンドはリポジトリの直下から、「実行」は`test/e2e`で打つ。`.env`の代わりに`/tmp/kessai-verify.env`を読み、`docker compose`には`-p kessai-verify`を付ける。`KESSAI_STRIPE_TEST_KEY`がなければ購入のテストは飛ばされるので、手順2の結果で補う。
 
 4. 変えた所を壊しにいく。CSRFのないPOST、存在しない決済ID、署名の違うWebhook、画面を開いた後の状態の変化から、変更に関わるものを選ぶ。500番台がログにないことも確かめる。
 
