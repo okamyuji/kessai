@@ -12,24 +12,25 @@ description: kessaiのサーバーをstripe-mockとつないで起動し、購�
    cp .env.example /tmp/kessai-verify.env
    perl -pi -e 's/^HTTP_ADDR=.*/HTTP_ADDR=127.0.0.1:8081/; s/^(SESSION_SIGNING_KEY|ADMIN_INITIAL_PASSWORD)=.*/"$1=".`openssl rand -hex 32 | tr -d "\\n"`/e' /tmp/kessai-verify.env
    set -a; . /tmp/kessai-verify.env; set +a
-   docker compose up -d --wait
-   go build -o /tmp/kessai-verify ./cmd/server
+   docker compose up -d --wait && go build -o /tmp/kessai-verify ./cmd/server || exit 1
    /tmp/kessai-verify > /tmp/kessai-verify.log 2>&1 & echo $! > /tmp/kessai-verify.pid
    curl -s --retry 30 --retry-connrefused --retry-delay 1 -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8081/
    kill -0 "$(cat /tmp/kessai-verify.pid)" || tail -2 /tmp/kessai-verify.log
    ```
+
+   途中で止まったら先へ進まない。開発用のコンテナが同じポートを使っているときは`make down`で止めてからやり直す。続けると開発用のDBにつながる。
 
    最後の行がログを出したら、ポートを別のサーバーが使っている。そのサーバーの応答を結果と取り違えないように、先に原因をなくす。
 
 2. 購入を送る。同じフォームを2回送っても、同じ`/pay/{id}`に着くことを確かめる。
 
    ```bash
-   jar=$(mktemp); page=$(curl -s -c "$jar" http://127.0.0.1:8081/)
+   jar=/tmp/kessai-verify.jar; page=$(curl -s -c "$jar" http://127.0.0.1:8081/)
    args=$(printf '%s' "$page" | perl -ne 'while(/<input[^>]*type="hidden"[^>]*>/g){$i=$&; ($n)=$i=~/name="([^"]*)"/; ($v)=$i=~/value="([^"]*)"/; print "--data-urlencode $n=$v "}')
    for i in 1 2; do eval curl -s -b "$jar" -o /dev/null -w "'%{http_code} %{redirect_url}\n'" "$args" http://127.0.0.1:8081/checkout; done
    ```
 
-3. PlaywrightのE2Eを流す。手順は`test/e2e/README.md`の「管理画面のデータを入れる」と「実行」のとおり。`.env`の代わりに`/tmp/kessai-verify.env`を読み、`docker compose`には`-p kessai-verify`を付ける。`KESSAI_STRIPE_TEST_KEY`がなければ購入のテストは飛ばされるので、手順2の結果で補う。
+3. PlaywrightのE2Eを流す。手順は`test/e2e/README.md`の「セットアップ」「管理画面のデータを入れる」「実行」のとおり。「セットアップ」と「実行」は`test/e2e`で、データを入れるコマンドはリポジトリの直下で打つ。`.env`の代わりに`/tmp/kessai-verify.env`を読み、`docker compose`には`-p kessai-verify`を付ける。`KESSAI_STRIPE_TEST_KEY`がなければ購入のテストは飛ばされるので、手順2の結果で補う。
 
 4. 変えた所を壊しにいく。CSRFのないPOST、存在しない決済ID、署名の違うWebhook、画面を開いた後の状態の変化から、変更に関わるものを選ぶ。500番台がログにないことも確かめる。
 
